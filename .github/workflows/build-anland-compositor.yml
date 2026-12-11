@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       compositor:
-        description: 合成器名称（niri、hyprland、mango、denial）
+        description: 合成器名称（niri、hyprland、mango、denial、labwc）
         required: true
         type: string
       display_name:
@@ -20,7 +20,7 @@ on:
         description: Anland 源码仓库地址
         required: false
         type: string
-        default: https://github.com/SuperTurtleDev/anland.git
+        default: https://github.com/KDJCPM/anland.git
       anland_ref:
         description: Anland 源码分支、标签或提交
         required: false
@@ -57,11 +57,26 @@ jobs:
           set -euo pipefail
           case "$COMPOSITOR" in
             niri|hyprland|mango|denial) ;;
+            labwc) ;;
             *) echo "不支持的合成器：$COMPOSITOR" >&2; exit 1 ;;
           esac
+          # labwc 目前只提供 Debian 13 与 Ubuntu 26.04 配方；Fedora/Arch 后续补充。
           case "$BUILD_TARGET_INPUT" in
-            all) targets='["ubuntu2604","debian13","fedora43","fedora44","fedora45","arch"]' ;;
-            ubuntu2604|debian13|fedora43|fedora44|fedora45|arch) targets="[\"$BUILD_TARGET_INPUT\"]" ;;
+            all)
+              if [[ $COMPOSITOR == labwc ]]; then
+                targets='["ubuntu2604","debian13"]'
+              else
+                targets='["ubuntu2604","debian13","fedora43","fedora44","fedora45","arch"]'
+              fi
+              ;;
+            ubuntu2604|debian13) targets="[\"$BUILD_TARGET_INPUT\"]" ;;
+            fedora43|fedora44|fedora45|arch)
+              if [[ $COMPOSITOR == labwc ]]; then
+                echo "labwc 暂不支持构建目标：$BUILD_TARGET_INPUT" >&2
+                exit 1
+              fi
+              targets="[\"$BUILD_TARGET_INPUT\"]"
+              ;;
             *) echo "不支持的 ${DISPLAY_NAME} 构建目标：$BUILD_TARGET_INPUT" >&2; exit 1 ;;
           esac
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
@@ -80,7 +95,7 @@ jobs:
         env:
           COMPOSITOR: ${{ inputs.compositor }}
           DISPLAY_NAME: ${{ inputs.display_name }}
-          ANLAND_REPO: ${{ inputs.anland_repo || 'https://github.com/SuperTurtleDev/anland.git' }}
+          ANLAND_REPO: ${{ inputs.anland_repo || 'https://github.com/KDJCPM/anland.git' }}
           ANLAND_REF: ${{ inputs.anland_ref || 'legacy' }}
           BUILD_TARGETS: ${{ steps.targets.outputs.targets }}
         shell: bash
@@ -142,6 +157,20 @@ jobs:
                 *) echo "不支持的构建目标：$target" >&2; exit 1 ;;
               esac
               required=("producers/$COMPOSITOR/$recipe/build.sh" producers/common/latest-source.sh)
+              if [[ $COMPOSITOR == labwc ]]; then
+                # labwc recipes consume the shared backend overlay, patches,
+                # pinned sources and the Mesa packaging helper.
+                required+=(
+                  "producers/labwc/$recipe/wlroots.patch"
+                  "producers/labwc/$recipe/labwc.patch"
+                  "producers/labwc/$recipe/xwayland.patch"
+                  "producers/labwc/$recipe/sources.conf"
+                  "producers/labwc/$recipe/startup.sh"
+                  "producers/labwc/$recipe/anland-env.sh"
+                  "producers/labwc/anland_backend/anland.c"
+                  "producers/labwc/make-mesa-deb.sh"
+                )
+              fi
               if [[ $target == fedora* ]]; then
                 required+=(producers/common/fedora-latest-srpm.sh)
               fi
@@ -169,7 +198,7 @@ jobs:
     env:
       COMPOSITOR: ${{ inputs.compositor }}
       BUILD_TARGET: ${{ matrix.target }}
-      ANLAND_REPO: ${{ inputs.anland_repo || 'https://github.com/SuperTurtleDev/anland.git' }}
+      ANLAND_REPO: ${{ inputs.anland_repo || 'https://github.com/KDJCPM/anland.git' }}
       ANLAND_COMMIT: ${{ needs.prepare.outputs.anland_commit }}
       OUTPUT_DIR: .compositor-package-build/${{ inputs.compositor }}/${{ matrix.target }}
     steps:
@@ -185,8 +214,13 @@ jobs:
           set -euo pipefail
           case "$COMPOSITOR" in
             niri|hyprland|mango|denial) ;;
+            labwc) ;;
             *) echo "Unsupported compositor: $COMPOSITOR" >&2; exit 1 ;;
           esac
+          if [[ $COMPOSITOR == labwc && $BUILD_TARGET != ubuntu2604 && $BUILD_TARGET != debian13 ]]; then
+            echo "labwc 暂不支持构建目标：$BUILD_TARGET" >&2
+            exit 1
+          fi
           case "$BUILD_TARGET" in
             ubuntu2604) image=ubuntu:26.04; recipe=Ubuntu2604_v5; asset_arch=arm64 ;;
             debian13) image=debian:trixie; recipe=Debian13_v5; asset_arch=arm64 ;;
@@ -323,6 +357,7 @@ jobs:
           case "$COMPOSITOR:$BUILD_TARGET" in
               hyprland:ubuntu2604|hyprland:debian13) main_name=hyprland ;;
               denial:*) main_name=denial ;;
+              labwc:*) main_name=labwc ;;
               *) main_name=${COMPOSITOR}-anland ;;
           esac
           case "$COMPOSITOR:$BUILD_TARGET" in
@@ -339,6 +374,8 @@ jobs:
               denial:*) required_packages=(denial-anland-engine denial denial-desktop "$xwayland_name") ;;
               niri:arch) required_packages=(niri-anland "$xwayland_name") ;;
               niri:*) required_packages=(niri-anland xwayland-satellite "$xwayland_name") ;;
+              # The Anland labwc fork keeps the upstream program/package name.
+              labwc:*) required_packages=(labwc "$xwayland_name") ;;
               *) echo "Unsupported compositor: $COMPOSITOR" >&2; exit 1 ;;
           esac
           main_version=; found_xwayland=false; found_satellite=false
@@ -464,7 +501,7 @@ jobs:
     env:
       COMPOSITOR: ${{ inputs.compositor }}
       BUILD_TARGET_INPUT: ${{ inputs.target || 'all' }}
-      ANLAND_REPO: ${{ inputs.anland_repo || 'https://github.com/SuperTurtleDev/anland.git' }}
+      ANLAND_REPO: ${{ inputs.anland_repo || 'https://github.com/KDJCPM/anland.git' }}
       ANLAND_REF: ${{ inputs.anland_ref || 'legacy' }}
       ANLAND_COMMIT: ${{ needs.prepare.outputs.anland_commit }}
       RELEASE_DIR: ${{ github.workspace }}/release-assets
@@ -550,9 +587,13 @@ jobs:
 
           def release_packages():
               compositor = os.environ["COMPOSITOR"]
-              if compositor not in {"niri", "hyprland", "mango", "denial"}:
+              if compositor not in {"niri", "hyprland", "mango", "denial", "labwc"}:
                   fail(f"Unsupported compositor: {compositor}")
-              targets = ["ubuntu2604", "debian13", "fedora43", "fedora44", "fedora45", "arch"]
+              if compositor == "labwc":
+                  # Only Debian 13 and Ubuntu 26.04 recipes exist for now.
+                  targets = ["ubuntu2604", "debian13"]
+              else:
+                  targets = ["ubuntu2604", "debian13", "fedora43", "fedora44", "fedora45", "arch"]
               selected = os.environ.get("BUILD_TARGET_INPUT", "all")
               if selected != "all" and selected not in targets:
                   fail(f"Unsupported target: {selected}")

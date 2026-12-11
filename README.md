@@ -6,7 +6,7 @@
 
 | 类别 | 固定 Release 标签 | 覆盖发行版（ARM64） | 触发方式 | 安装入口 |
 | --- | --- | --- | --- | --- |
-| Anland 桌面组件（KDE / GNOME / Niri / Hyprland / Mango / Denial） | `anland-<组件>-packages` | Ubuntu 26.04、Debian 13、Fedora 43/44/45、Arch Linux ARM | 每日 08:00（UTC+8）/ 手动 | `Gold-bug-tui.tar.gz` 中的 `install-anland-*.sh` |
+| Anland 桌面组件（KDE / GNOME / Niri / Hyprland / Mango / Denial / labwc） | `anland-<组件>-packages` | Ubuntu 26.04、Debian 13、Fedora 43/44/45、Arch Linux ARM | 每日 08:00（UTC+8）/ 手动 | `Gold-bug-tui.tar.gz` 中的 `install-anland-*.sh` |
 | Anland Next session | `anland-session-packages` | Ubuntu 26.04、Debian 13、Fedora 43/44/45、Arch Linux ARM | 每日 08:00（UTC+8）/ 手动 | `Gold-bug-tui.tar.gz` 中的 `install-anland-next.sh` |
 | Mesa + 视频编解码（VA-API） | `mesa-for-android-container` | Debian 12/13、Ubuntu 24.04/25.10（历史版本）/26.04、Fedora 43/44/45、Arch Linux ARM | 手动 | `install-mesa.sh` |
 | Hangover Wine | `hangover-wine-packages` | Ubuntu 24.04/25.10/26.04、Debian 13、Fedora 43/44/45、Arch Linux ARM | 每周日 10:00（UTC+8）/ 手动 | `install-hangover-wine.sh` |
@@ -20,7 +20,7 @@
 
 | 工作流 / 脚本 | 说明 | 默认源码来源 |
 | --- | --- | --- |
-| **构建 Anland 软件包**（`build-anland-packages.yml` + `build-anland-compositor.yml`） | 七条独立流水线并行构建与发布。每次先将 ref 解析为单个提交；`all` 中失败的平台沿用固定 Release 的旧包，指定单平台失败时不更新该 Release，没有新包时跳过发布。桌面包包含配套 patched Xwayland，依赖由目标系统的 apt、dnf 或 pacman 管理。 | KDE、GNOME、Niri、Hyprland、Mango、Denial：`https://github.com/SuperTurtleDev/anland.git` 的 `legacy` 分支；Next session：`https://github.com/SuperTurtleDev/anland.git` 的 `main` 分支。 |
+| **构建 Anland 软件包**（`build-anland-packages.yml` + `build-anland-compositor.yml`） | 八条独立流水线并行构建与发布。每次先将 ref 解析为单个提交；`all` 中失败的平台沿用固定 Release 的旧包，指定单平台失败时不更新该 Release，没有新包时跳过发布。桌面包包含配套 patched Xwayland，依赖由目标系统的 apt、dnf 或 pacman 管理。 | KDE、GNOME、Niri、Hyprland、Mango、Denial、labwc：`https://github.com/KDJCPM/anland.git` 的 `legacy` 分支（含 labwc producer 补丁）；Next session：`https://github.com/SuperTurtleDev/anland.git` 的 `main` 分支。 |
 | **分发 Mesa for Android Container**（`distribute-mesa.yml`） | 按版本号去重分发上游 Mesa 资产（保留所选版本及此前最多两个不同版本号），可选补充构建上游未提供的 Debian 12（bookworm）ARM64 资产（默认跳过并复用上次发布），同时同步 `msm_drm_drv_video.so` VA-API 驱动，生成 `mesa-distribution-manifest` 与 `mesa-versions-manifest`。 | Mesa：`https://github.com/lfdevs/mesa-for-android-container`；媒体解码：`https://github.com/Goldzxcbug/droidspaces-media-decode`。 |
 | **构建 Hangover Wine 软件包**（`build-wine.yml`） | 构建各发行版 ARM64 原生 Hangover Wine 包并生成 `hangover-wine-manifest`；支持 `all` 或替换单个平台。 | `https://github.com/mikugirls/hangover.git` 的 `main` 分支。 |
 | **Wine 开源替代字体**（`scripts/prepare-winefonts.sh`、`scripts/publish-winefonts.sh`） | 在本地从开源字体目录打包最高压缩率 `tar.xz`、校验 `FONT-LICENSES.tsv` 许可证清单，并发布 `winefonts` Release 与 `winefonts-manifest`。 | 由本地字体目录及 `FONT-LICENSES.tsv` 指定。 |
@@ -44,7 +44,7 @@ sudo bash install-tui.sh --source github
 
 ### 从组件 Release 直接安装
 
-- **Anland 组件**：从对应 `anland-<组件>-packages` 或 `anland-session-packages` Release 下载 `Gold-bug-tui.tar.gz`，保持解压后的 `tui/` 和 `tui/lib/` 目录完整：
+- **Anland 组件**：从对应 `anland-<组件>-packages` 或 `anland-session-packages` Release 下载 `Gold-bug-tui.tar.gz`，保持解压后的 `tui/` 和 `tui/lib/` 目录完整（labwc 对应 `anland-labwc-packages`）：
   ```bash
   tar -xzf Gold-bug-tui.tar.gz
   sudo bash tui/install-anland-niri.sh --1
