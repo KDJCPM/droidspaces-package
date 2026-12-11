@@ -12,7 +12,7 @@ fi
 source "$DS_OPERATION_LIB_DIR/operation-common.sh"
 # END DROIDSPACES SOURCE operation-common
 
-readonly DEFAULT_REPOSITORY="Goldzxcbug/droidspaces-package"
+readonly DEFAULT_REPOSITORY="KDJCPM/droidspaces-package"
 readonly RELEASE_REPOSITORY="${HANGOVER_WINE_RELEASE_REPOSITORY:-$DEFAULT_REPOSITORY}"
 readonly RELEASE_TAG="${HANGOVER_WINE_RELEASE_TAG:-hangover-wine-packages}"
 readonly MANIFEST_NAME="hangover-wine-manifest"

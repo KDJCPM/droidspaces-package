@@ -64,7 +64,7 @@ has_packages() {
 
 other_xwayland_owner() {
     local component state_file
-    for component in kde gnome niri hyprland mango denial next; do
+    for component in kde gnome niri hyprland mango denial labwc next; do
         [[ "$component" != "$COMPONENT_NAME" ]] || continue
         state_file="$COMPONENT_STATE_DIR/$component.version"
         [[ "$component" == next ]] && state_file="$COMPONENT_STATE_DIR/anland-next.version"

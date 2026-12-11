@@ -42,7 +42,7 @@ readonly ANLAND_ASSET_KIND=archive
 readonly ANLAND_ASSET_FAMILY="anland-hyprland"
 readonly ANLAND_ARCHIVE_VARIANT=""
 
-readonly DEFAULT_REPOSITORY="Goldzxcbug/droidspaces-package"
+readonly DEFAULT_REPOSITORY="KDJCPM/droidspaces-package"
 component_environment_value RELEASE_REPOSITORY component_repository
 readonly RELEASE_REPOSITORY="${component_repository:-${ANLAND_RELEASE_REPOSITORY:-$DEFAULT_REPOSITORY}}"
 unset component_repository

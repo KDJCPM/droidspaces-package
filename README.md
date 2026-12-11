@@ -38,7 +38,7 @@
 从 `Gold-bug-tui` Release 下载独立引导安装器 `install-tui.sh` 安装完整 TUI、所有组件安装器与共享库，详见 [Droidspaces TUI 文档](scripts/tui/README.md)：
 
 ```bash
-curl -fsSLO https://github.com/Goldzxcbug/droidspaces-package/releases/download/Gold-bug-tui/install-tui.sh
+curl -fsSLO https://github.com/KDJCPM/droidspaces-package/releases/download/Gold-bug-tui/install-tui.sh
 sudo bash install-tui.sh --source github
 ```
 

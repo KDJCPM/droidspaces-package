@@ -1,13 +1,13 @@
 # Droidspaces TUI
 
-此目录直接维护 Droidspaces TUI、七个 Anland 安装入口及其共享函数，整体打包为 `Gold-bug-tui.tar.gz`，发布到固定滚动 Release `Gold-bug-tui`。
+此目录直接维护 Droidspaces TUI、八个 Anland 安装入口及其共享函数，整体打包为 `Gold-bug-tui.tar.gz`，发布到固定滚动 Release `Gold-bug-tui`。
 
 ## 安装与启动
 
 从 GitHub 下载并运行引导安装器：
 
 ```bash
-curl -fsSLO https://github.com/Goldzxcbug/droidspaces-package/releases/download/Gold-bug-tui/install-tui.sh
+curl -fsSLO https://github.com/KDJCPM/droidspaces-package/releases/download/Gold-bug-tui/install-tui.sh
 sudo bash install-tui.sh --source github
 ```
 
@@ -49,9 +49,9 @@ droidspaces-tui --json
 
 ## Anland 组件
 
-桌面入口读取 `/etc/droidspaces-desktop.conf`：KDE/KDE Mobile 对应 Anland KDE，GNOME 对应 Anland GNOME，Niri、Hyprland、Mango、Denial 和 Anland Next 对应各自组件。`none` 或未知桌面进入组件选择页。旧 RootFS 缺少配置时按已安装组件识别。
+桌面入口读取 `/etc/droidspaces-desktop.conf`：KDE/KDE Mobile 对应 Anland KDE，GNOME 对应 Anland GNOME，Niri、Hyprland、Mango、Denial、labwc 和 Anland Next 对应各自组件。`none` 或未知桌面进入组件选择页。旧 RootFS 缺少配置时按已安装组件识别。
 
-七个 Anland 安装器支持 Debian 13、Ubuntu 26.04、Fedora 43/44/45 和 Arch Linux ARM。从组件 Release 或 TUI Release 下载 `Gold-bug-tui.tar.gz` 后运行：
+八个 Anland 安装器支持 Debian 13、Ubuntu 26.04、Fedora 43/44/45 和 Arch Linux ARM。从组件 Release 或 TUI Release 下载 `Gold-bug-tui.tar.gz` 后运行：
 
 ```bash
 tar -xzf Gold-bug-tui.tar.gz
@@ -62,7 +62,7 @@ sudo bash tui/install-anland-niri.sh --1
 
 `--1`、`--2`、`--3` 分别选择 GitHub、代理、CNB；`-1`、`-2`、`-3` 是对应短参数。安装器先下载并校验，再通过 sudo 安装预下载包。APT 使用 hold，DNF 使用 exclude，Arch 使用 `IgnorePkg` 管理包锁。
 
-KDE、GNOME、Niri、Hyprland、Mango、Denial 安装成功后，会将 `DESKTOP=none` 更新为对应桌面；配置缺失时创建标记，已有其他桌面时保留配置。Niri、Hyprland、Mango 和 Denial 使用 `anland-wayland` 后端。这些图形组件共用 patched Xwayland，安装器会拒绝有冲突的组件；卸载时保留其他组件仍使用的 Xwayland。
+KDE、GNOME、Niri、Hyprland、Mango、Denial、labwc 安装成功后，会将 `DESKTOP=none` 更新为对应桌面；配置缺失时创建标记，已有其他桌面时保留配置。Niri、Hyprland、Mango、Denial 和 labwc 使用 `anland-wayland` 后端。这些图形组件共用 patched Xwayland，安装器会拒绝有冲突的组件；卸载时保留其他组件仍使用的 Xwayland。
 
 卸载 Mesa、KWin、Mutter 或 compositor 补丁会恢复发行版图形包；Hangover Wine 和 Wine 字体会移除各自的软件包或受管目录。Next session 单独管理 `anland-session` 包和用户服务。
 
@@ -119,9 +119,9 @@ droidspaces-video.sh --interval 2 --no-color
 | `install-tui.sh` | TUI 安装、更新、校验和失败恢复。 |
 | `install-anland-*.sh` | 各 Anland 组件的配置和专用安装、卸载步骤。 |
 | `lib/operation-common.sh` | TUI、GPU 配置与各组件安装器共用的修改锁、日志、阶段状态、备份和恢复函数（`install-tui.sh` 独立内联副本；Mesa、Hangover Wine 与 Wine 字体独立 Release 资产由 `scripts/render-standalone-installer.sh` 在发布时内联）。 |
-| `lib/anland-common.sh` | 七个 Anland 安装器共用的下载、校验、平台和包锁函数（自动加载 `lib/operation-common.sh`）。 |
-| `lib/anland-archive-common.sh` | 六个归档安装器共用的函数。 |
-| `lib/anland-compositor-common.sh` | Niri、Hyprland、Mango、Denial 共用的函数。 |
+| `lib/anland-common.sh` | 八个 Anland 安装器共用的下载、校验、平台和包锁函数（自动加载 `lib/operation-common.sh`）。 |
+| `lib/anland-archive-common.sh` | 七个归档安装器共用的函数。 |
+| `lib/anland-compositor-common.sh` | Niri、Hyprland、Mango、Denial、labwc 共用的函数。 |
 | `install-mesa.sh`、`install-hangover-wine.sh`、`install-winefonts.sh` | Mesa、Wine 和字体维护。 |
 
 在仓库根目录运行：
@@ -152,7 +152,7 @@ bash scripts/sync-tui.sh --output .build/tui --check
 - `install-tui.sh`：独立引导安装器。
 - `Gold-bug-tui-manifest`：引导器和压缩包的 SHA-256、大小及来源 revision。
 
-内部清单登记每个文件的安装目标、大小和 SHA-256。发布流程核验 GitHub 附件摘要后公开固定标签 Release。七个 Anland 组件的打包工作流也使用同一个打包工具，随软件包附上完整的 `Gold-bug-tui.tar.gz`。
+内部清单登记每个文件的安装目标、大小和 SHA-256。发布流程核验 GitHub 附件摘要后公开固定标签 Release。八个 Anland 组件的打包工作流也使用同一个打包工具，随软件包附上完整的 `Gold-bug-tui.tar.gz`。
 
 本地打包示例：
 

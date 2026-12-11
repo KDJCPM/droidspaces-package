@@ -15,7 +15,7 @@ source "$ANLAND_LIB_DIR/anland-archive-common.sh"
 
 # The package archives are deliberately kept out of Git. Override the
 # repository when installing packages published by a fork.
-readonly DEFAULT_REPOSITORY="Goldzxcbug/droidspaces-package"
+readonly DEFAULT_REPOSITORY="KDJCPM/droidspaces-package"
 readonly RELEASE_REPOSITORY="${ANLAND_KDE_RELEASE_REPOSITORY:-$DEFAULT_REPOSITORY}"
 RELEASE_TAG="${ANLAND_KDE_RELEASE_TAG:-}"
 readonly ROLLING_RELEASE_TAG="anland-kde-packages"

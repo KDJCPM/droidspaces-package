@@ -373,7 +373,7 @@ ds_operation_exit() {
 }
 # END DROIDSPACES SHARED operations
 
-readonly RELEASE_REPOSITORY="${DROIDSPACES_TUI_REPOSITORY:-Goldzxcbug/droidspaces-package}"
+readonly RELEASE_REPOSITORY="${DROIDSPACES_TUI_REPOSITORY:-KDJCPM/droidspaces-package}"
 readonly RELEASE_TAG="Gold-bug-tui"
 readonly MANIFEST_NAME="Gold-bug-tui-manifest"
 readonly BUNDLE_NAME="Gold-bug-tui.tar.gz"
@@ -439,7 +439,7 @@ usage() {
   -h, --help                     显示帮助
 
 固定 Release：
-  https://github.com/Goldzxcbug/droidspaces-package/releases/tag/Gold-bug-tui
+  https://github.com/KDJCPM/droidspaces-package/releases/tag/Gold-bug-tui
 EOF
 }
 
@@ -707,7 +707,7 @@ asset_metadata() {
         droidspaces-gpu.sh) printf 'tui\t/usr/local/bin/droidspaces-gpu' ;;
         droidspaces-video.sh) printf 'tui\t/usr/local/bin/droidspaces-video.sh' ;;
         install-tui.sh) printf 'bootstrap\t-' ;;
-        install-anland-kde.sh|install-anland-gnome.sh|install-anland-next.sh|install-anland-niri.sh|install-anland-hyprland.sh|install-anland-mango.sh|install-anland-denial.sh|install-mesa.sh|install-hangover-wine.sh|install-winefonts.sh)
+        install-anland-kde.sh|install-anland-gnome.sh|install-anland-next.sh|install-anland-niri.sh|install-anland-hyprland.sh|install-anland-mango.sh|install-anland-denial.sh|install-anland-labwc.sh|install-mesa.sh|install-hangover-wine.sh|install-winefonts.sh)
             printf 'installer\t/usr/local/sbin/%s' "${name%.sh}"
             ;;
         lib/*.sh)
@@ -810,7 +810,7 @@ parse_files_manifest() {
         ASSET_ROLES+=("$ROW_ROLE"); ASSET_TARGETS+=("$ROW_TARGET")
     done
     for required in droidspaces-tui.sh droidspaces-gpu.sh droidspaces-video.sh install-tui.sh \
-        install-anland-{kde,gnome,next,niri,hyprland,mango,denial}.sh \
+        install-anland-{kde,gnome,next,niri,hyprland,mango,denial,labwc}.sh \
         install-{mesa,hangover-wine,winefonts}.sh \
         lib/operation-common.sh lib/anland-{common,archive-common,compositor-common}.sh; do
         [[ "${seen_assets[$required]-}" == 1 ]] || die "TUI 压缩包缺少必要文件：$required"

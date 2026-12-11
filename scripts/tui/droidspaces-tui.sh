@@ -24,7 +24,7 @@ readonly FONTS_DIR="${DROIDSPACES_FONTS_DIR:-/usr/local/share/fonts/winefonts}"
 readonly HANGOVER_CACHE_DIR="/var/cache/hangover-wine"
 readonly HANGOVER_MANIFEST_NAME="hangover-wine-manifest"
 readonly COMPONENT_STATE_DIR="${DROIDSPACES_COMPONENT_STATE_DIR:-/var/lib/droidspaces-tui/components}"
-readonly COMPONENT_RELEASE_REPOSITORY="${DROIDSPACES_COMPONENT_REPOSITORY:-Goldzxcbug/droidspaces-package}"
+readonly COMPONENT_RELEASE_REPOSITORY="${DROIDSPACES_COMPONENT_REPOSITORY:-KDJCPM/droidspaces-package}"
 readonly COMPONENT_GITHUB_DOWNLOAD_BASE="${DROIDSPACES_COMPONENT_GITHUB_BASE:-https://github.com/$COMPONENT_RELEASE_REPOSITORY/releases/download}"
 readonly COMPONENT_PROXY_DOWNLOAD_BASE="${DROIDSPACES_COMPONENT_PROXY_BASE:-https://gh-proxy.com/https://github.com/$COMPONENT_RELEASE_REPOSITORY/releases/download}"
 readonly COMPONENT_CNB_DOWNLOAD_BASE="${DROIDSPACES_COMPONENT_CNB_BASE:-https://cnb.cool/goldzxcbug/droidspaces-package/-/releases/download}"
@@ -34,7 +34,7 @@ readonly TUI_USER_CACHE_DIR="${DROIDSPACES_TUI_CACHE_DIR:-${XDG_CACHE_HOME:-${HO
 readonly TUI_USER_CONFIG_DIR="${DROIDSPACES_TUI_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME:-/tmp}/.config}/droidspaces-tui}"
 readonly COMPONENT_CACHE_TTL="${DROIDSPACES_TUI_CACHE_TTL:-900}"
 readonly INSTALLED_TUI_PATH="/usr/local/bin/droidspaces-tui"
-readonly TUI_RELEASE_REPOSITORY="${DROIDSPACES_TUI_REPOSITORY:-Goldzxcbug/droidspaces-package}"
+readonly TUI_RELEASE_REPOSITORY="${DROIDSPACES_TUI_REPOSITORY:-KDJCPM/droidspaces-package}"
 readonly TUI_RELEASE_TAG="Gold-bug-tui"
 readonly TUI_BOOTSTRAP_NAME="install-tui.sh"
 readonly TUI_MANIFEST_NAME="Gold-bug-tui-manifest"
@@ -79,7 +79,7 @@ UI_CHAR_WIDTH=1
 UI_TEXT_WIDTH=0
 UI_ERASE=""
 
-readonly -a COMPONENT_NAMES=(mesa hangover fonts kde gnome niri hyprland mango denial anland-next)
+readonly -a COMPONENT_NAMES=(mesa hangover fonts kde gnome niri hyprland mango denial labwc anland-next)
 readonly -a SPINNER_FRAMES=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
 declare -A COMPONENT_CURRENT_VERSIONS=()
 declare -A COMPONENT_UPSTREAM_VERSIONS=()
@@ -272,6 +272,11 @@ set_desktop_component() {
             DESKTOP_COMPONENT_LABEL="Anland ${DESKTOP_PROFILE^}"
             DESKTOP_COMPONENT_MODE="direct"
             ;;
+        labwc)
+            DESKTOP_COMPONENT="labwc"
+            DESKTOP_COMPONENT_LABEL="Anland labwc"
+            DESKTOP_COMPONENT_MODE="direct"
+            ;;
         gnome)
             DESKTOP_COMPONENT="gnome"
             DESKTOP_COMPONENT_LABEL="Anland GNOME (Mutter/Xwayland)"
@@ -321,6 +326,8 @@ detect_desktop_component() {
         set_desktop_component mango
     elif managed_component_installed denial; then
         set_desktop_component denial
+    elif managed_component_installed labwc; then
+        set_desktop_component labwc
     elif managed_component_installed anland-next; then
         set_desktop_component anland-next
     else
@@ -788,7 +795,7 @@ installer_names() {
         kde) printf '%s\n%s\n' "install-anland-kde.sh" "install-anland-kde" ;;
         gnome) printf '%s\n%s\n' "install-anland-gnome.sh" "install-anland-gnome" ;;
         niri) printf '%s\n%s\n' "install-anland-niri.sh" "install-anland-niri" ;;
-        hyprland|mango|denial) printf '%s\n%s\n' "install-anland-$1.sh" "install-anland-$1" ;;
+        hyprland|mango|denial|labwc) printf '%s\n%s\n' "install-anland-$1.sh" "install-anland-$1" ;;
         anland-next) printf '%s\n%s\n' "install-anland-next.sh" "install-anland-next" ;;
         *) return 1 ;;
     esac
@@ -855,6 +862,15 @@ component_supported() {
         niri|gnome|hyprland|mango|denial)
             case "$SYSTEM_ID:$SYSTEM_VERSION" in
                 debian:13*|ubuntu:26.04*|fedora:43*|fedora:44*|fedora:45*|arch:*|archarm:*|archlinux:*) return 0 ;;
+                *) return 1 ;;
+            esac
+            ;;
+        labwc)
+            # Anland labwc recipes currently cover Debian 13 and Ubuntu 26.04;
+            # Fedora/Arch support is planned and intentionally reported as
+            # unsupported here until those recipes land.
+            case "$SYSTEM_ID:$SYSTEM_VERSION" in
+                debian:13*|ubuntu:26.04*) return 0 ;;
                 *) return 1 ;;
             esac
             ;;
@@ -951,6 +967,9 @@ detected_component_package_version() {
             ;;
         mango)
             version="$(installed_package_version mango-anland)" || true
+            ;;
+        labwc)
+            version="$(installed_package_version labwc)" || true
             ;;
         denial)
             version="$(installed_package_version denial)" || true
@@ -1091,7 +1110,7 @@ managed_component_installed() {
                 *) return 1 ;;
             esac
             ;;
-        hangover|fonts|niri|mango|denial|anland-next)
+        hangover|fonts|niri|mango|denial|labwc|anland-next)
             # These components use dedicated package names (or a managed font directory).
             return 0
             ;;
@@ -1137,7 +1156,7 @@ component_version_equivalent() {
     current="${current#*:}"
     case "$component" in
         hangover) [[ "$current" == "$upstream"~* || "$current" == "$upstream"-[0-9]* ]] ;;
-        fonts|niri|hyprland|mango|denial)
+        fonts|niri|hyprland|mango|denial|labwc)
             [[ "$current" == "$upstream" || "$current" == "$upstream"-* || "$current" == "$upstream"+* ]] ;;
         mesa|kde|gnome|anland-next) [[ "$current" == "$upstream" || "$current" == "$upstream"-* ]] ;;
         *) return 1 ;;
@@ -1234,7 +1253,7 @@ component_release_parts() {
                 *) return 1 ;;
             esac
             ;;
-        niri|hyprland|mango|denial)
+        niri|hyprland|mango|denial|labwc)
             is_arm64 || return 1
             tag="anland-$component-packages"
             case "$SYSTEM_ID:$SYSTEM_VERSION" in
@@ -1301,7 +1320,7 @@ component_release_manifest_name() {
         fonts) printf '%s' 'winefonts-manifest' ;;
         kde) printf '%s' 'anland-kde-manifest' ;;
         gnome) printf '%s' 'anland-gnome-manifest' ;;
-        niri|hyprland|mango|denial) printf 'anland-%s-manifest' "$1" ;;
+        niri|hyprland|mango|denial|labwc) printf 'anland-%s-manifest' "$1" ;;
         anland-next) printf '%s' 'anland-session-manifest' ;;
         *) return 1 ;;
     esac
@@ -1513,7 +1532,7 @@ component_versions_pending() {
 component_visible() {
     case "$1" in
         mesa|hangover|fonts) return 0 ;;
-        kde|gnome|niri|hyprland|mango|denial|anland-next)
+        kde|gnome|niri|hyprland|mango|denial|labwc|anland-next)
             [[ "$DESKTOP_COMPONENT_MODE" == choose || "$DESKTOP_COMPONENT" == "$1" ]] ;;
         *) return 1 ;;
     esac
@@ -1731,7 +1750,7 @@ component_status_display() {
 
 desktop_selection_status_display() {
     local component first="" status
-    for component in kde gnome niri hyprland mango denial anland-next; do
+    for component in kde gnome niri hyprland mango denial labwc anland-next; do
         [[ "${COMPONENT_INSTALLED[$component]:-false}" == true ]] || continue
         [[ -n "$first" ]] || first="$component"
         status="$(component_version_comparison "$component")"
@@ -1892,6 +1911,7 @@ desktop_component_selection_menu() {
             print_component_status "5" "Anland Hyprland" "hyprland"
             print_component_status "6" "Anland Mango" "mango"
             print_component_status "7" "Anland Denial" "denial"
+            print_component_status "8" "Anland labwc" "labwc"
             printf '  %b[0]%b %s\n\n' "$COLOR_CYAN" "$COLOR_RESET" "$(msg '返回' 'Back')"
         fi
         draw_dynamic_menu_prompt
@@ -1925,12 +1945,13 @@ desktop_component_selection_menu() {
                 component_menu "anland-next" "Anland Next session"
                 return
                 ;;
-            5|6|7)
+            5|6|7|8)
                 restore_dynamic_menu_echo
                 case "$choice" in
                     5) component_menu hyprland "Anland Hyprland" ;;
                     6) component_menu mango "Anland Mango" ;;
                     7) component_menu denial "Anland Denial" ;;
+                    8) component_menu labwc "Anland labwc" ;;
                 esac
                 return
                 ;;
@@ -2885,8 +2906,8 @@ show_about() {
         '此工具统一调用仓库内的独立安装器；下载、校验、安装和软件包管理仍由各安装器负责。' \
         'This tool dispatches the standalone installers. Each installer owns download, verification, installation, and package management.')"
     printf '\n%s\n' "$(msg \
-        'Anland KDE、GNOME、Niri、Hyprland、Mango、Denial 和 Next session 支持 Debian 13、Ubuntu 26.04、Fedora 43/44/45 与 Arch Linux ARM，均要求 ARM64 架构。' \
-        'Anland KDE, GNOME, Niri, Hyprland, Mango, Denial, and Next session support Debian 13, Ubuntu 26.04, Fedora 43/44/45, and Arch Linux ARM on ARM64.')"
+        'Anland KDE、GNOME、Niri、Hyprland、Mango、Denial、labwc 和 Next session 支持 Debian 13、Ubuntu 26.04、Fedora 43/44/45 与 Arch Linux ARM，均要求 ARM64 架构。' \
+        'Anland KDE, GNOME, Niri, Hyprland, Mango, Denial, labwc, and Next session support Debian 13, Ubuntu 26.04, Fedora 43/44/45, and Arch Linux ARM on ARM64.')"
     printf '\n%s\n' "$(msg \
         '桌面更新项根据 /etc/droidspaces-desktop.conf 中的 DESKTOP 字段选择。' \
         'The desktop update entry is selected by the DESKTOP field in /etc/droidspaces-desktop.conf.')"
