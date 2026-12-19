@@ -8,7 +8,7 @@ run-name: Anland 软件包 ${{ github.run_number }}
 #   hyprland —— Anland Hyprland Wayland ARM64 包，发布 anland-hyprland-packages
 #   mango    —— Anland Mango Wayland ARM64 包，发布 anland-mango-packages
 #   denial   —— Anland Denial Wayland ARM64 包，发布 anland-denial-packages
-#   labwc    —— Anland labwc Wayland ARM64 包（暂含 Debian 13 与 Ubuntu 26.04），
+#   labwc    —— Anland labwc Wayland ARM64 包（Debian 13、Ubuntu 26.04 与 Termux 原生），
 #              发布 anland-labwc-packages
 #   session —— Anland Next session 原生包，发布 anland-session-packages
 # 每条流水线由一个布尔开关控制，可以同时打开，构建与上传都并行进行；
@@ -152,12 +152,12 @@ on:
           - arch
       # —— Anland labwc ——
       build_labwc:
-        description: 构建 Anland labwc ARM64 软件包（labwc + patched Xwayland）
+        description: 构建 Anland labwc ARM64 软件包（Debian/Ubuntu 含 patched Xwayland，Termux 为原生包）
         required: true
         type: boolean
         default: false
       labwc_target:
-        description: labwc 构建目标（暂只支持 Debian 13/Ubuntu 26.04）；all 中失败的平台沿用上一份发布
+        description: labwc 构建目标（Debian 13/Ubuntu 26.04/Termux 原生）；all 中失败的平台沿用上一份发布
         required: true
         type: choice
         default: all
@@ -165,6 +165,7 @@ on:
           - all
           - ubuntu2604
           - debian13
+          - termux
       # —— Anland Next session ——
       build_session:
         description: 构建 Anland Next session 软件包

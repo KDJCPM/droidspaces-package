@@ -6,7 +6,8 @@
 
 | 类别 | 固定 Release 标签 | 覆盖发行版（ARM64） | 触发方式 | 安装入口 |
 | --- | --- | --- | --- | --- |
-| Anland 桌面组件（KDE / GNOME / Niri / Hyprland / Mango / Denial / labwc） | `anland-<组件>-packages` | Ubuntu 26.04、Debian 13、Fedora 43/44/45、Arch Linux ARM | 每日 08:00（UTC+8）/ 手动 | `Gold-bug-tui.tar.gz` 中的 `install-anland-*.sh` |
+| Anland 桌面组件（KDE / GNOME / Niri / Hyprland / Mango / Denial） | `anland-<组件>-packages` | Ubuntu 26.04、Debian 13、Fedora 43/44/45、Arch Linux ARM | 每日 08:00（UTC+8）/ 手动 | `Gold-bug-tui.tar.gz` 中的 `install-anland-*.sh` |
+| Anland labwc | `anland-labwc-packages` | Debian 13、Ubuntu 26.04、Termux 原生（aarch64/bionic） | 每日 08:00（UTC+8）/ 手动 | 容器：`Gold-bug-tui.tar.gz` 中的 `install-anland-labwc.sh`；Termux 原生：解压 `anland-labwc-termux-*.tar.gz` 后 `pkg reinstall ./anland-labwc-packages/termux/labwc-anland_*.deb` |
 | Anland Next session | `anland-session-packages` | Ubuntu 26.04、Debian 13、Fedora 43/44/45、Arch Linux ARM | 每日 08:00（UTC+8）/ 手动 | `Gold-bug-tui.tar.gz` 中的 `install-anland-next.sh` |
 | **labwc 静态可执行文件**（仅 labwc） | `labwc-static` | 任意现代 Linux 内核 ARM64（musl 静态，含 Android 容器） | 每日 08:00（UTC+8）/ 手动（`static.yml`） | 下载 `labwc-static-<版本>-arm64.tar.gz`，解压后直接运行 `labwc` |
 | Mesa + 视频编解码（VA-API） | `mesa-for-android-container` | Debian 12/13、Ubuntu 24.04/25.10（历史版本）/26.04、Fedora 43/44/45、Arch Linux ARM | 手动 | `install-mesa.sh` |
@@ -21,7 +22,7 @@
 
 | 工作流 / 脚本 | 说明 | 默认源码来源 |
 | --- | --- | --- |
-| **构建 Anland 软件包**（`build-anland-packages.yml` + `build-anland-compositor.yml`） | 八条独立流水线并行构建与发布。每次先将 ref 解析为单个提交；`all` 中失败的平台沿用固定 Release 的旧包，指定单平台失败时不更新该 Release，没有新包时跳过发布。桌面包包含配套 patched Xwayland，依赖由目标系统的 apt、dnf 或 pacman 管理。 | KDE、GNOME、Niri、Hyprland、Mango、Denial、labwc：`https://github.com/KDJCPM/anland.git` 的 `legacy` 分支（含 labwc producer 补丁）；Next session：`https://github.com/SuperTurtleDev/anland.git` 的 `main` 分支。 |
+| **构建 Anland 软件包**（`build-anland-packages.yml` + `build-anland-compositor.yml`） | 八条独立流水线并行构建与发布。每次先将 ref 解析为单个提交；`all` 中失败的平台沿用固定 Release 的旧包，指定单平台失败时不更新该 Release，没有新包时跳过发布。发行版桌面包包含配套 patched Xwayland，依赖由目标系统的 apt、dnf 或 pacman 管理；labwc 额外提供 `termux` 目标，在 `termux/termux-docker:aarch64` 容器中按 `producers/labwc/Termux/` 配方构建 Termux 原生（bionic）包，不重新构建 Xwayland。 | KDE、GNOME、Niri、Hyprland、Mango、Denial、labwc（含 `producers/labwc/Termux/`）：`https://github.com/KDJCPM/anland.git` 的 `legacy` 分支；Next session：`https://github.com/SuperTurtleDev/anland.git` 的 `main` 分支。 |
 | **构建 labwc 静态可执行文件**（`static.yml`） | 仅为 labwc 添加：在 Alpine 3.22（musl）容器中完全静态编译 labwc + wlroots（pixman 软件渲染）+ Anland 后端，ELF 无 `DT_NEEDED`/无动态解释器，不依赖 EGL/GLES/Mesa、libinput、Xwayland 或 PipeWire；发布可执行文件 tar 包（非 `.deb`），原 Anland 软件包工作流继续发布 `.deb`。 | `https://github.com/KDJCPM/anland.git` 的 `legacy` 分支（`producers/labwc/Static/`）。 |
 | **分发 Mesa for Android Container**（`distribute-mesa.yml`） | 按版本号去重分发上游 Mesa 资产（保留所选版本及此前最多两个不同版本号），可选补充构建上游未提供的 Debian 12（bookworm）ARM64 资产（默认跳过并复用上次发布），同时同步 `msm_drm_drv_video.so` VA-API 驱动，生成 `mesa-distribution-manifest` 与 `mesa-versions-manifest`。 | Mesa：`https://github.com/lfdevs/mesa-for-android-container`；媒体解码：`https://github.com/Goldzxcbug/droidspaces-media-decode`。 |
 | **构建 Hangover Wine 软件包**（`build-wine.yml`） | 构建各发行版 ARM64 原生 Hangover Wine 包并生成 `hangover-wine-manifest`；支持 `all` 或替换单个平台。 | `https://github.com/mikugirls/hangover.git` 的 `main` 分支。 |
@@ -51,6 +52,7 @@ sudo bash install-tui.sh --source github
   tar -xzf Gold-bug-tui.tar.gz
   sudo bash tui/install-anland-niri.sh --1
   ```
+- **Anland labwc（Termux 原生）**：在 `anland-labwc-packages` Release 下载 `anland-labwc-termux-<版本>-aarch64.tar.gz`，解压后把 `anland-labwc-packages/termux/labwc-anland_*.deb` 复制到 Termux 中安装，然后运行 `startlabwc-anland`（需要 Anland: Termux 的 `anland` 守护程序及 `xwayland`/`mesa`/`pipewire`）。该归档不包含 patched Xwayland；TUI 桌面安装器仅支持 Debian 13 与 Ubuntu 26.04 容器。
 - **Mesa / Hangover Wine / Wine 字体**：可直接使用 TUI，也可从对应 Release 下载独立渲染好的单文件脚本（发布时通过 `scripts/render-standalone-installer.sh` 自动内联 `lib/operation-common.sh`）运行，例如 `sudo bash install-mesa.sh --1`。
 
 安装器通用参数：`-1`/`--1`、`-2`/`--2`、`-3`/`--3` 分别选择 GitHub、`gh-proxy.com` 代理和 CNB，`--uninstall` 用于卸载。

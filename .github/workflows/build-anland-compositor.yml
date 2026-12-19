@@ -60,16 +60,23 @@ jobs:
             labwc) ;;
             *) echo "不支持的合成器：$COMPOSITOR" >&2; exit 1 ;;
           esac
-          # labwc 目前只提供 Debian 13 与 Ubuntu 26.04 配方；Fedora/Arch 后续补充。
+          # labwc 提供 Debian 13、Ubuntu 26.04 与 Termux 原生配方；Fedora/Arch 后续补充。
           case "$BUILD_TARGET_INPUT" in
             all)
               if [[ $COMPOSITOR == labwc ]]; then
-                targets='["ubuntu2604","debian13"]'
+                targets='["ubuntu2604","debian13","termux"]'
               else
                 targets='["ubuntu2604","debian13","fedora43","fedora44","fedora45","arch"]'
               fi
               ;;
             ubuntu2604|debian13) targets="[\"$BUILD_TARGET_INPUT\"]" ;;
+            termux)
+              if [[ $COMPOSITOR != labwc ]]; then
+                echo "termux 构建目标仅支持 labwc：$BUILD_TARGET_INPUT" >&2
+                exit 1
+              fi
+              targets='["termux"]'
+              ;;
             fedora43|fedora44|fedora45|arch)
               if [[ $COMPOSITOR == labwc ]]; then
                 echo "labwc 暂不支持构建目标：$BUILD_TARGET_INPUT" >&2
@@ -150,6 +157,7 @@ jobs:
               case "$target" in
                 ubuntu2604) recipe=Ubuntu2604_v5 ;;
                 debian13) recipe=Debian13_v5 ;;
+                termux) recipe=Termux ;;
                 fedora43) recipe=Fedora43_v5 ;;
                 fedora44) recipe=Fedora44_v5 ;;
                 fedora45) recipe=Fedora45_v5 ;;
@@ -159,17 +167,33 @@ jobs:
               required=("producers/$COMPOSITOR/$recipe/build.sh" producers/common/latest-source.sh)
               if [[ $COMPOSITOR == labwc ]]; then
                 # labwc recipes consume the shared backend overlay, patches,
-                # pinned sources and the Mesa packaging helper.
+                # pinned sources and (container targets) the Mesa packaging helper.
                 required+=(
                   "producers/labwc/$recipe/wlroots.patch"
                   "producers/labwc/$recipe/labwc.patch"
-                  "producers/labwc/$recipe/xwayland.patch"
                   "producers/labwc/$recipe/sources.conf"
-                  "producers/labwc/$recipe/startup.sh"
-                  "producers/labwc/$recipe/anland-env.sh"
                   "producers/labwc/anland_backend/anland.c"
-                  "producers/labwc/make-mesa-deb.sh"
                 )
+                if [[ $target == termux ]]; then
+                  # Termux recipe applies its deltas on top of the Debian13_v5
+                  # base patches and bundles the session helper + libinput shim.
+                  required+=(
+                    "producers/labwc/Termux/startlabwc-anland.sh"
+                    "producers/labwc/Termux/libinput-shim/libinput.h"
+                    "producers/labwc/Termux/libinput-shim/libinput.pc"
+                    "producers/labwc/Debian13_v5/wlroots.patch"
+                    "producers/labwc/Debian13_v5/labwc.patch"
+                    "CMakeLists.txt"
+                    "libdisplay_producer/display_producer.h"
+                  )
+                else
+                  required+=(
+                    "producers/labwc/$recipe/xwayland.patch"
+                    "producers/labwc/$recipe/startup.sh"
+                    "producers/labwc/$recipe/anland-env.sh"
+                    "producers/labwc/make-mesa-deb.sh"
+                  )
+                fi
               fi
               if [[ $target == fedora* ]]; then
                 required+=(producers/common/fedora-latest-srpm.sh)
@@ -199,6 +223,7 @@ jobs:
       COMPOSITOR: ${{ inputs.compositor }}
       BUILD_TARGET: ${{ matrix.target }}
       ANLAND_REPO: ${{ inputs.anland_repo || 'https://github.com/KDJCPM/anland.git' }}
+      ANLAND_REF: ${{ inputs.anland_ref || 'legacy' }}
       ANLAND_COMMIT: ${{ needs.prepare.outputs.anland_commit }}
       OUTPUT_DIR: .compositor-package-build/${{ inputs.compositor }}/${{ matrix.target }}
     steps:
@@ -217,13 +242,14 @@ jobs:
             labwc) ;;
             *) echo "Unsupported compositor: $COMPOSITOR" >&2; exit 1 ;;
           esac
-          if [[ $COMPOSITOR == labwc && $BUILD_TARGET != ubuntu2604 && $BUILD_TARGET != debian13 ]]; then
+          if [[ $COMPOSITOR == labwc && $BUILD_TARGET != ubuntu2604 && $BUILD_TARGET != debian13 && $BUILD_TARGET != termux ]]; then
             echo "labwc 暂不支持构建目标：$BUILD_TARGET" >&2
             exit 1
           fi
           case "$BUILD_TARGET" in
             ubuntu2604) image=ubuntu:26.04; recipe=Ubuntu2604_v5; asset_arch=arm64 ;;
             debian13) image=debian:trixie; recipe=Debian13_v5; asset_arch=arm64 ;;
+            termux) image=termux/termux-docker:aarch64; recipe=Termux; asset_arch=aarch64 ;;
             fedora43) image=fedora:43; recipe=Fedora43_v5; asset_arch=aarch64 ;;
             fedora44) image=fedora:44; recipe=Fedora44_v5; asset_arch=aarch64 ;;
             fedora45) image=fedora:45; recipe=Fedora45_v5; asset_arch=aarch64 ;;
@@ -237,6 +263,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: 在对应的发行版中构建并校验软件包
+        if: ${{ matrix.target != 'termux' }}
         env:
           DISTRO_IMAGE: ${{ steps.target.outputs.image }}
           RECIPE: ${{ steps.target.outputs.recipe }}
@@ -456,6 +483,66 @@ jobs:
           chmod a+r "$output_root"/.version
           ANLAND_BUILD
 
+      - name: 在 Termux 中构建并校验 labwc 软件包
+        if: ${{ matrix.target == 'termux' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUTPUT_DIR"
+          output_dir=$(cd -- "$OUTPUT_DIR" && pwd -P)
+          if [[ -n $(find "$output_dir" -mindepth 1 -print -quit) ]]; then
+            echo "Build output must be empty: $output_dir" >&2
+            exit 1
+          fi
+
+          source_dir="$RUNNER_TEMP/labwc-termux-anland"
+          rm -rf "$source_dir"
+          git init --quiet "$source_dir"
+          git -C "$source_dir" remote add origin "$ANLAND_REPO"
+          git -C "$source_dir" fetch --quiet --depth=1 origin "$ANLAND_REF"
+          [[ $(git -C "$source_dir" rev-parse FETCH_HEAD) == "$ANLAND_COMMIT" ]] || {
+            echo "Resolved source commit mismatch" >&2
+            exit 1
+          }
+          git -C "$source_dir" checkout --quiet --detach FETCH_HEAD
+
+          mkdir -p "$output_dir/out"
+          chmod 0777 "$output_dir" "$output_dir/out"
+          docker run --rm --privileged --platform linux/arm64 \
+            -v "$source_dir:/anland:ro" \
+            -v "$output_dir/out:/out" \
+            termux/termux-docker:aarch64 \
+            bash -c 'set -euo pipefail; ARTIFACTS_DIR=/out WORKDIR="$HOME/labwc-build" JOBS=4 bash /anland/producers/labwc/Termux/build.sh'
+
+          deb=$(find "$output_dir/out" -maxdepth 1 -name 'labwc-anland_*.deb' -print -quit)
+          [ -n "$deb" ] || { echo 'Termux labwc package was not produced' >&2; exit 1; }
+          package=$(dpkg-deb -f "$deb" Package)
+          version=$(dpkg-deb -f "$deb" Version)
+          architecture=$(dpkg-deb -f "$deb" Architecture)
+          [[ $package == labwc-anland ]] || { echo "Unexpected Termux package: $package" >&2; exit 1; }
+          [[ $architecture == aarch64 ]] || { echo "Unexpected Termux architecture: $architecture" >&2; exit 1; }
+          [[ -n $version ]] || { echo 'Missing Termux package version' >&2; exit 1; }
+          contents=$(dpkg-deb --contents "$deb")
+          for path in \
+            ./data/data/com.termux/files/usr/bin/labwc-anland \
+            ./data/data/com.termux/files/usr/bin/startlabwc-anland \
+            ./data/data/com.termux/files/usr/lib/labwc-anland/bin/labwc \
+            ./data/data/com.termux/files/usr/lib/labwc-anland/lib/libwlroots-0.18.so \
+            ./data/data/com.termux/files/usr/lib/labwc-anland/lib/libdisplay_producer.so \
+            ./data/data/com.termux/files/usr/share/wayland-sessions/labwc-anland.desktop; do
+            printf '%s\n' "$contents" | grep -Fq -- "$path" || {
+              echo "Termux labwc package lacks $path" >&2
+              exit 1
+            }
+          done
+
+          mkdir -p "$output_dir/payload"
+          cp "$deb" "$output_dir/payload/"
+          printf '%s\n' "$version" > "$output_dir/.version"
+          chmod -R a+rX "$output_dir/payload"
+          chmod a+r "$output_dir/.version"
+          echo "Termux labwc package validated: $package $version ($architecture)"
+
       - name: 打包发布资产
         id: package
         env:
@@ -590,8 +677,8 @@ jobs:
               if compositor not in {"niri", "hyprland", "mango", "denial", "labwc"}:
                   fail(f"Unsupported compositor: {compositor}")
               if compositor == "labwc":
-                  # Only Debian 13 and Ubuntu 26.04 recipes exist for now.
-                  targets = ["ubuntu2604", "debian13"]
+                  # Debian 13, Ubuntu 26.04 and Termux Native recipes exist for now.
+                  targets = ["ubuntu2604", "debian13", "termux"]
               else:
                   targets = ["ubuntu2604", "debian13", "fedora43", "fedora44", "fedora45", "arch"]
               selected = os.environ.get("BUILD_TARGET_INPUT", "all")
@@ -726,7 +813,11 @@ jobs:
               (release_dir / "SHA256SUMS").write_text("".join(f"{digest(release_dir / name)}  {name}\n" for name in files))
               files.append("SHA256SUMS")
               title = f"Anland {compositor.title()} ARM64 预编译包"
-              notes = [f"# {title}", "", "发行版原生软件包与 patched Xwayland，使用目标系统的 apt、dnf 或 pacman 管理。",
+              summary = ("发行版原生软件包（Debian/Ubuntu 含 patched Xwayland，使用目标系统的 apt 管理）；"
+                         "`termux` 为 Termux 原生（bionic）安装包（不含 Xwayland）。"
+                         if compositor == "labwc"
+                         else "发行版原生软件包与 patched Xwayland，使用目标系统的 apt、dnf 或 pacman 管理。")
+              notes = [f"# {title}", "", summary,
                        f"归档内目录：`anland-{compositor}-packages/<target>/`。", "",
                        f"本次更新：{', '.join(updated)}。", f"沿用上次发布：{', '.join(reused) or '无'}。",
                        f"暂缺平台：{', '.join(target for target in targets if target not in assets) or '无'}。", "",
@@ -735,6 +826,12 @@ jobs:
                   if target in assets:
                       name = assets[target]
                       notes.append(f"| {target} | [{name}]({server}/{repo}/releases/download/{tag}/{name}) | {info[target].get('build_time', 'unknown')} | {info[target].get('source_commit', 'unknown')} |")
+              if compositor == "labwc":
+                  notes.extend(["",
+                                "`termux` 目标为 Termux 原生（bionic）安装包：解压后在 Termux 中执行",
+                                "`pkg reinstall ./anland-labwc-packages/termux/labwc-anland_*.deb`，然后运行 `startlabwc-anland`；",
+                                "该目标不包含 patched Xwayland，依赖 Termux 仓库的 `xwayland`、`mesa`、`pipewire` 等软件包。",
+                                "`install-anland-labwc.sh` 桌面安装器当前仅支持 Debian 13 与 Ubuntu 26.04 容器；Termux 原生包请手动安装。"])
               notes.extend(["", f"`{manifest_name}` 映射平台与资产并记录 SHA-256；`SHA256SUMS` 同时校验安装器压缩包。",
                             f"下载 `{bundle_name}`，保持解压后的 `tui/` 目录完整：",
                             "", "```bash", f"tar -xzf {bundle_name}",
