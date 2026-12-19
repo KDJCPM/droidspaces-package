@@ -80,7 +80,7 @@ jobs:
             -e ARTIFACTS_DIR=/out \
             -e WORKDIR=/work \
             -e JOBS=4 \
-            alpine:edge /bin/sh -c \
+            alpine:3.22 /bin/sh -c \
             'apk add --no-cache bash >/dev/null && bash /anland/producers/labwc/Static/build-static.sh'
           ls -la "$out"
 
