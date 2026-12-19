@@ -308,7 +308,10 @@ jobs:
           timeout 5 env XDG_RUNTIME_DIR="$pw_xdg" "$prefix/bin/pipewire" \
             > "$RUNNER_TEMP/portable-pw.log" 2>&1 &
           pw_job=$!
-          sleep 1
+          for _attempt in $(seq 1 40); do
+            [ -S "$pw_xdg/pipewire-0" ] && break
+            sleep 0.25
+          done
           timeout 4 env XDG_RUNTIME_DIR="$pw_xdg" "$prefix/bin/pipewire-pulse" \
             > "$RUNNER_TEMP/portable-pulse.log" 2>&1 &
           pulse_job=$!
