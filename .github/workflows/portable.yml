@@ -162,8 +162,15 @@ jobs:
           sudo mount --bind "$RUNNER_TEMP/anland-src" "$root/anland"
           sudo mount --bind "$RUNNER_TEMP/mesa-src" "$root/mesa"
           sudo mount --bind "$RUNNER_TEMP/work" "$root/work"
-          sudo mount --rbind /dev "$root/dev"
+          # debootstrap already created /dev/null, /dev/urandom, etc.  Do not
+          # bind the host /dev: only the pty and shared-memory trees are
+          # mounted, and recursive propagation is disabled so cleanup can
+          # never unmount or delete host device nodes.
+          sudo mount --bind /dev/pts "$root/dev/pts"
+          sudo mount --make-rslave "$root/dev/pts"
+          sudo mount -t tmpfs -o mode=1777,size=1G tmpfs "$root/dev/shm"
           sudo mount --rbind /sys "$root/sys"
+          sudo mount --make-rslave "$root/sys"
           sudo mount -t proc proc "$root/proc"
           echo "Debian 13 chroot ready at $root"
 
@@ -205,6 +212,11 @@ jobs:
           set -euo pipefail
           sync
           sudo umount -R "$ROOT" || { sleep 2; sudo umount -R "$ROOT"; }
+          if [ -n "$(findmnt -Rno TARGET "$ROOT" 2>/dev/null || true)" ]; then
+            findmnt -R "$ROOT" >&2 || true
+            echo "chroot 仍有挂载点，拒绝打包/删除" >&2
+            exit 1
+          fi
           sudo rmdir "$ROOT/anland" "$ROOT/mesa" "$ROOT/work" 2>/dev/null || true
           sudo rm -f "$ROOT/etc/resolv.conf" "$ROOT/etc/hostname"
 
@@ -451,7 +463,10 @@ jobs:
           root="${{ steps.chroot.outputs.root }}"
           if [ -n "$root" ]; then
             sudo umount -R "$root" 2>/dev/null || true
-            sudo rm -rf "$root" 2>/dev/null || true
+            # Never descend into a still-mounted /dev or /sys bind when deleting.
+            if [ -z "$(findmnt -Rno TARGET "$root" 2>/dev/null || true)" ]; then
+              sudo rm -rf --one-file-system "$root" 2>/dev/null || true
+            fi
           fi
           rm -rf "$RUNNER_TEMP/anland-src" "$RUNNER_TEMP/mesa-src" \
             "$RUNNER_TEMP/work" "$RUNNER_TEMP/portable-extract" \
@@ -459,4 +474,6 @@ jobs:
             "$RUNNER_TEMP/portable-release" "$RUNNER_TEMP/dak" \
             "$RUNNER_TEMP/debian-archive-keyring.deb" 2>/dev/null || true
           sudo umount -R "$GITHUB_WORKSPACE/.portable-prefix" 2>/dev/null || true
-          sudo rm -rf "$GITHUB_WORKSPACE/.portable-prefix" 2>/dev/null || true
+          if [ -z "$(findmnt -Rno TARGET "$GITHUB_WORKSPACE/.portable-prefix" 2>/dev/null || true)" ]; then
+            sudo rm -rf --one-file-system "$GITHUB_WORKSPACE/.portable-prefix" 2>/dev/null || true
+          fi
