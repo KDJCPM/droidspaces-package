@@ -1,0 +1,630 @@
+name: slim
+run-name: labwc Docker Debian Slim 最小 rootfs ${{ github.run_number }}
+
+# 用 Docker 官方 Debian 13 Slim 镜像直接搭建 labwc/Anland 运行环境：
+# - 不编译任何程序/依赖；labwc 与 patched Xwayland 使用 anland-labwc-packages
+#   Release 的预编译 .deb；
+# - Mesa/Vulkan/EGL/DRI 驱动直接使用 lfdevs/mesa-for-android-container 的
+#   Latest Release（debian_trixie_arm64 资产）；
+# - 安装 labwc、音视频（PipeWire/WirePlumber/libcamera）、Xwayland、Mesa 依赖
+#   与 busybox 后，卸载 bash/coreutils/apt/dpkg 等，busybox --install -s /usr/bin；
+# - 导出 rootfs 并附带外部 chroot 启动脚本（/xdg_dir、/run/display.sock、
+#   /dev/dri、/proc、/sys 等绑定）。
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+    inputs:
+      anland_repo:
+        description: Anland 配方仓库（producers/labwc/Slim）
+        required: true
+        type: string
+        default: https://github.com/KDJCPM/anland.git
+      anland_ref:
+        description: Anland 分支、标签或提交
+        required: true
+        type: string
+        default: legacy
+      labwc_release:
+        description: anland-labwc-packages Release 标签（提供 Debian 13 labwc/Xwayland .deb）
+        required: true
+        type: string
+        default: anland-labwc-packages
+      labwc_repo:
+        description: 存放 labwc 预编译 Release 的仓库
+        required: true
+        type: string
+        default: KDJCPM/droidspaces-package
+      mesa_repo:
+        description: mesa-for-android-container 仓库
+        required: true
+        type: string
+        default: lfdevs/mesa-for-android-container
+      mesa_release:
+        description: Mesa Release 标签或 latest（Latest）
+        required: true
+        type: string
+        default: latest
+      debian_image:
+        description: Docker Debian 13 Slim 镜像
+        required: true
+        type: string
+        default: debian:13-slim
+      publish_release:
+        description: 发布到 labwc-slim Release（手动测试时可关闭）
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  RELEASE_TAG: labwc-slim
+  ANLAND_REPO_INPUT: ${{ inputs.anland_repo }}
+  ANLAND_REF_INPUT: ${{ inputs.anland_ref }}
+  LABWC_RELEASE_INPUT: ${{ inputs.labwc_release }}
+  LABWC_REPO_INPUT: ${{ inputs.labwc_repo }}
+  MESA_REPO_INPUT: ${{ inputs.mesa_repo }}
+  MESA_RELEASE_INPUT: ${{ inputs.mesa_release }}
+  DEBIAN_IMAGE_INPUT: ${{ inputs.debian_image }}
+
+jobs:
+  labwc-slim:
+    name: 构建 labwc 最小 Debian 13 Slim rootfs（ARM64 / Docker）
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - name: 检出工作流与配方
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+
+      - name: 获取 Anland 配方
+        id: recipe
+        shell: bash
+        run: |
+          set -euo pipefail
+          anland_repo="${ANLAND_REPO_INPUT:-https://github.com/KDJCPM/anland.git}"
+          anland_ref="${ANLAND_REF_INPUT:-legacy}"
+          anland_src="$RUNNER_TEMP/anland-src"
+          rm -rf "$anland_src"
+          git init --quiet "$anland_src"
+          git -C "$anland_src" remote add origin "$anland_repo"
+          git -C "$anland_src" fetch --quiet --depth=1 origin "$anland_ref"
+          commit="$(git -C "$anland_src" rev-parse FETCH_HEAD)"
+          for path in             producers/labwc/Slim/Dockerfile             producers/labwc/Slim/start-labwc-rootfs.sh             producers/labwc/Slim/scripts/labwc             producers/labwc/Slim/scripts/anland-env             producers/labwc/Slim/scripts/startlabwc-anland             producers/labwc/Slim/scripts/purge-rootfs.sh; do
+            git -C "$anland_src" cat-file -e "${commit}:$path" || {
+              echo "所选 Anland 提交缺少 $path；请先推送 Slim 配方。" >&2
+              exit 1
+            }
+          done
+          git -C "$anland_src" checkout --quiet --detach "$commit"
+          echo "anland_commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "anland_repo=$anland_repo" >> "$GITHUB_OUTPUT"
+          echo "anland_ref=$anland_ref" >> "$GITHUB_OUTPUT"
+          echo "Anland: $anland_repo @ $anland_ref -> $commit"
+
+      - name: 释放磁盘空间
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/local/lib/node_modules /opt/az 2>/dev/null || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 解析 Release 并下载预编译包与 Latest Mesa
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ctx="$RUNNER_TEMP/slim-context"
+          rm -rf "$ctx"
+          mkdir -p "$ctx/debs" "$ctx/mesa" "$ctx/scripts"
+          cp -a "$RUNNER_TEMP/anland-src/producers/labwc/Slim/." "$ctx/"
+
+          labwc_release="${LABWC_RELEASE_INPUT:-anland-labwc-packages}"
+          labwc_repo="${LABWC_REPO_INPUT:-KDJCPM/droidspaces-package}"
+          mesa_release="${MESA_RELEASE_INPUT:-latest}"
+          mesa_repo="${MESA_REPO_INPUT:-lfdevs/mesa-for-android-container}"
+          debian_image="${DEBIAN_IMAGE_INPUT:-debian:13-slim}"
+
+          # Prebuilt Anland labwc + patched Xwayland debs from the release.
+          labwc_json="$(gh api "repos/$labwc_repo/releases/tags/$labwc_release")"
+          labwc_asset="$(printf '%s' "$labwc_json" | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          print(next(a["name"] for a in d["assets"]
+                     if a["name"].startswith("anland-labwc-debian13-")
+                     and a["name"].endswith(".tar.gz")))')"
+          labwc_url="$(printf '%s' "$labwc_json" | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          print(next(a["browser_download_url"] for a in d["assets"]
+                     if a["name"].startswith("anland-labwc-debian13-")
+                     and a["name"].endswith(".tar.gz")))')"
+          curl -fsSL --retry 4 --retry-all-errors -o "$RUNNER_TEMP/labwc-debs.tar.gz" "$labwc_url"
+          rm -rf "$RUNNER_TEMP/labwc-debs"
+          mkdir -p "$RUNNER_TEMP/labwc-debs"
+          tar -xzf "$RUNNER_TEMP/labwc-debs.tar.gz" -C "$RUNNER_TEMP/labwc-debs"
+          labwc_deb="$(find "$RUNNER_TEMP/labwc-debs" -name 'labwc_*.deb' -print -quit)"
+          xwayland_deb="$(find "$RUNNER_TEMP/labwc-debs" -name 'xwayland_*.deb' -print -quit)"
+          [ -n "$labwc_deb" ] && [ -n "$xwayland_deb" ] || {
+            echo '未找到 Debian 13 labwc/xwayland .deb；请检查 labwc_release Input。' >&2
+            exit 1
+          }
+          cp "$labwc_deb" "$xwayland_deb" "$ctx/debs/"
+          labwc_version="$(dpkg-deb -f "$labwc_deb" Version)"
+          xwayland_version="$(dpkg-deb -f "$xwayland_deb" Version)"
+          labwc_release_url="https://github.com/$labwc_repo/releases/tag/$labwc_release"
+
+          # Mesa latest release: exact debian_trixie arm64 asset.
+          if [ "$mesa_release" = latest ]; then
+            mesa_json="$(gh api "repos/$mesa_repo/releases/latest")"
+          else
+            mesa_json="$(gh api "repos/$mesa_repo/releases/tags/$mesa_release")"
+          fi
+          mesa_tag="$(printf '%s' "$mesa_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])')"
+          mesa_asset="$(printf '%s' "$mesa_json" | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          print(next(a["name"] for a in d["assets"]
+                     if a["name"].endswith("_debian_trixie_arm64.tar.gz")))')"
+          mesa_url="$(printf '%s' "$mesa_json" | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          print(next(a["browser_download_url"] for a in d["assets"]
+                     if a["name"].endswith("_debian_trixie_arm64.tar.gz")))')"
+          mesa_commit="$(gh api "repos/$mesa_repo/commits/$mesa_tag" --jq .sha)"
+          curl -fsSL --retry 4 --retry-all-errors -o "$RUNNER_TEMP/mesa.tar.gz" "$mesa_url"
+          rm -rf "$ctx/mesa"
+          mkdir -p "$ctx/mesa"
+          tar -xzf "$RUNNER_TEMP/mesa.tar.gz" -C "$ctx/mesa"
+          mesa_version="$(printf '%s' "$mesa_asset" | sed -n 's/^mesa-for-android-container_\(.*\)_debian_trixie_arm64\.tar\.gz$/\1/p')"
+          [ -n "$mesa_version" ] || mesa_version="$mesa_tag"
+
+          docker pull "$debian_image"
+          base_digest="$(docker image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}' "$debian_image")"
+
+          {
+            echo "labwc_asset=$labwc_asset"
+            echo "labwc_release_url=$labwc_release_url"
+            echo "labwc_version=$labwc_version"
+            echo "xwayland_version=$xwayland_version"
+            echo "mesa_tag=$mesa_tag"
+            echo "mesa_asset=$mesa_asset"
+            echo "mesa_version=$mesa_version"
+            echo "mesa_commit=$mesa_commit"
+            echo "mesa_repo_url=https://github.com/$mesa_repo"
+            echo "mesa_release_url=https://github.com/$mesa_repo/releases/tag/$mesa_tag"
+            echo "debian_image=$debian_image"
+            echo "base_digest=$base_digest"
+          } >> "$GITHUB_OUTPUT"
+          echo "labwc: $labwc_asset ($labwc_version), xwayland: $xwayland_version"
+          echo "mesa: $mesa_tag ($mesa_asset)"
+          echo "base:  $debian_image @ $base_digest"
+          du -sh "$ctx/mesa" "$ctx/debs"; ls -lh "$ctx/debs"
+
+      - name: 构建 Docker 镜像（Debian 13 Slim + 精简 busybox rootfs）
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          ctx="$RUNNER_TEMP/slim-context"
+          image="labwc-slim:${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          docker build --platform linux/arm64 --progress=plain \
+            --build-arg "DEBIAN_IMAGE=${{ steps.resolve.outputs.debian_image }}" \
+            -t "$image" "$ctx"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          docker image inspect --format '{{.Id}} {{.Size}}' "$image"
+
+      - name: 导出 rootfs 并打包
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="${{ steps.build.outputs.image }}"
+          cid="$(docker create "$image")"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          docker export "$cid" -o "$RUNNER_TEMP/rootfs.tar"
+          docker rm "$cid" >/dev/null
+          trap - EXIT
+          ls -lh "$RUNNER_TEMP/rootfs.tar"
+
+          stage="$RUNNER_TEMP/slim-stage"
+          rm -rf "$stage"
+          mkdir -p "$stage/labwc-slim/rootfs"
+          sudo tar -xf "$RUNNER_TEMP/rootfs.tar" -C "$stage/labwc-slim/rootfs"
+          sudo cp "$RUNNER_TEMP/slim-context/start-labwc-rootfs.sh" \
+            "$stage/labwc-slim/start-labwc-rootfs.sh"
+          sudo chmod 755 "$stage/labwc-slim/start-labwc-rootfs.sh"
+          sudo chown -R "$(id -u):$(id -g)" "$stage"
+
+          out="$RUNNER_TEMP/slim-out"
+          rm -rf "$out"
+          mkdir -p "$out"
+          asset="labwc-slim-${{ steps.resolve.outputs.labwc_version }}-arm64.tar.gz"
+          sudo tar --numeric-owner --owner=0 --group=0 -C "$stage" \
+            -czf "$out/$asset" labwc-slim
+          sudo chown "$(id -u):$(id -g)" "$out/$asset"
+          sha="$(sha256sum "$out/$asset" | awk '{print $1}')"
+          {
+            echo "asset=$asset"
+            echo "sha=$sha"
+            echo "out=$out"
+          } >> "$GITHUB_OUTPUT"
+          ls -lh "$out/$asset"
+          du -sh "$stage/labwc-slim/rootfs"
+
+      - name: 校验归档、chroot 与外部启动脚本
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="${{ steps.package.outputs.asset }}"
+          out="${{ steps.package.outputs.out }}"
+          verify="$RUNNER_TEMP/slim-verify"
+          rm -rf "$verify"
+          mkdir -p "$verify"
+          tar -xzf "$out/$asset" -C "$verify"
+          top="$verify/labwc-slim"
+          rootfs="$top/rootfs"
+          script="$top/start-labwc-rootfs.sh"
+          [ -x "$script" ]
+          sh -n "$script"
+          sh -n "$rootfs/usr/bin/labwc"
+          sh -n "$rootfs/usr/bin/anland-env"
+          sh -n "$rootfs/usr/bin/startlabwc-anland"
+
+          echo "=== layout"
+          for path in \
+            usr/bin/busybox usr/bin/sh usr/bin/ls usr/bin/mkdir usr/bin/ps usr/bin/cat \
+            usr/bin/labwc usr/bin/labwc.bin usr/bin/anland-env usr/bin/startlabwc-anland \
+            usr/bin/Xwayland usr/bin/foot usr/bin/fuzzel usr/bin/pipewire \
+            usr/bin/wireplumber usr/bin/pipewire-pulse usr/bin/dbus-daemon \
+            usr/lib/labwc/bin/labwc usr/lib/labwc/lib/libwlroots-0.18.so \
+            usr/lib/labwc/lib/libdisplay_producer.so \
+            usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so \
+            usr/lib/aarch64-linux-gnu/libgallium-27.0.0-devel.so \
+            usr/lib/aarch64-linux-gnu/dri/kgsl_dri.so \
+            usr/share/vulkan/icd.d/freedreno_icd.aarch64.json \
+            usr/share/glvnd/egl_vendor.d/50_mesa.json \
+            usr/share/X11/xkb/rules/evdev.xml \
+            usr/share/dbus-1/session.conf; do
+            [ -e "$rootfs/$path" ] || { echo "rootfs 缺少 $path" >&2; exit 1; }
+          done
+          for applet in ls mkdir ps cat sh; do
+            [ -L "$rootfs/usr/bin/$applet" ] || { echo "/usr/bin/$applet 不是 busybox 符号链接" >&2; exit 1; }
+            target="$(readlink "$rootfs/usr/bin/$applet")"
+            case "$target" in busybox|/usr/bin/busybox|/bin/busybox) ;; *) echo "/usr/bin/$applet -> $target" >&2; exit 1;; esac
+          done
+          for gone in bash apt apt-get dpkg dpkg-query; do
+            [ ! -e "$rootfs/usr/bin/$gone" ] || { echo "应已卸载 /usr/bin/$gone" >&2; exit 1; }
+          done
+          echo "busybox applets + stripped binaries: OK"
+
+          cleanup_mounts() {
+            for t in "$rootfs/dev" "$rootfs/proc" "$rootfs/sys"; do
+              sudo umount -R "$t" 2>/dev/null || sudo umount -l "$t" 2>/dev/null || true
+            done
+          }
+          mount_verify() {
+            sudo mount --rbind /dev "$rootfs/dev"
+            sudo mount --make-rslave "$rootfs/dev"
+            sudo mount -t proc proc "$rootfs/proc"
+            sudo mount --rbind /sys "$rootfs/sys"
+            sudo mount --make-rslave "$rootfs/sys"
+          }
+          trap cleanup_mounts EXIT
+          mount_verify
+
+          echo "=== chroot commands"
+          chroot "$rootfs" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/busybox \
+            > "$RUNNER_TEMP/slim-busybox.out" 2>&1 || true
+          head -n 1 "$RUNNER_TEMP/slim-busybox.out" || true
+          chroot "$rootfs" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin /bin/sh -c \
+            'ls /usr/bin >/dev/null && mkdir -p /tmp/busybox-check && ps >/dev/null && echo busybox-userland-ok'
+          chroot "$rootfs" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin XDG_RUNTIME_DIR=/xdg_dir \
+            /bin/labwc --version > "$RUNNER_TEMP/slim-labwc.out" 2> "$RUNNER_TEMP/slim-labwc.err"
+          cat "$RUNNER_TEMP/slim-labwc.out"
+          if grep -qE 'Segmentation fault|error while loading|cannot open shared object|not found' \
+            "$RUNNER_TEMP/slim-labwc.err"; then
+            cat "$RUNNER_TEMP/slim-labwc.err" >&2
+            echo 'labwc --version 出现加载/段错误' >&2
+            exit 1
+          fi
+          chroot "$rootfs" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin XDG_RUNTIME_DIR=/xdg_dir \
+            /bin/Xwayland -version > "$RUNNER_TEMP/slim-cmd.out" 2>&1 || true
+          head -n 2 "$RUNNER_TEMP/slim-cmd.out" || true
+          for cmd in "/bin/foot --version" "/bin/fuzzel --version" "/bin/pipewire --version" \
+            "/bin/pipewire-pulse --version" "/bin/wireplumber --version" "/bin/dbus-daemon --version"; do
+            set -- $cmd
+            chroot "$rootfs" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin "$@" \
+              > "$RUNNER_TEMP/slim-cmd.out" 2>&1 || true
+            head -n 2 "$RUNNER_TEMP/slim-cmd.out" || true
+          done
+          env_out="$(chroot "$rootfs" /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/anland-env /usr/bin/env 2>/dev/null)"
+          printf '%s\n' "$env_out" | grep -Fqx 'XDG_RUNTIME_DIR=/xdg_dir'
+          printf '%s\n' "$env_out" | grep -Fqx 'XKB_CONFIG_ROOT=/usr/share/X11/xkb'
+          printf '%s\n' "$env_out" | grep -Fqx 'ANLAND_SOCKET=/run/display.sock'
+          printf '%s\n' "$env_out" | grep -Fqx 'ANLAND_DRM_DEVICE=/dev/dri/renderD128'
+          echo 'anland-env: OK'
+
+          echo "=== loader dependency check"
+          check_loader() {
+            local bin="$1" libpath="${2:-}"
+            local listing
+            if [ -n "$libpath" ]; then
+              listing="$(chroot "$rootfs" /usr/bin/env -i LD_LIBRARY_PATH="$libpath" \
+                /lib/ld-linux-aarch64.so.1 --list "$bin" 2>&1 || true)"
+            else
+              listing="$(chroot "$rootfs" /lib/ld-linux-aarch64.so.1 --list "$bin" 2>&1 || true)"
+            fi
+            if printf '%s\n' "$listing" | grep -q 'not found'; then
+              printf '%s\n' "$listing" >&2
+              echo "缺失依赖：$bin" >&2
+              exit 1
+            fi
+          }
+          check_loader /usr/lib/labwc/bin/labwc /usr/lib/labwc/lib
+          check_loader /usr/bin/Xwayland
+          check_loader /usr/bin/foot
+          check_loader /usr/bin/pipewire
+          check_loader /usr/bin/pipewire-pulse
+          check_loader /usr/bin/wireplumber
+          echo 'loader dependency check: OK'
+          cleanup_mounts
+
+          echo "=== external launcher"
+          cleanup_all() {
+            cleanup_mounts
+            for n in pipewire wireplumber pipewire-pulse dbus-daemon; do
+              for pid in $(pgrep -x "$n" 2>/dev/null || true); do
+                [ "$(readlink "/proc/$pid/root" 2>/dev/null || true)" = "$rootfs" ] && sudo kill "$pid" 2>/dev/null || true
+              done
+            done
+          }
+          created_dri=0
+          if [ ! -d /dev/dri ]; then sudo mkdir -p /dev/dri; created_dri=1; fi
+          created_sock=0
+          if [ ! -e /run/display.sock ]; then sudo touch /run/display.sock; created_sock=1; fi
+          cleanup_all
+          xdg="$RUNNER_TEMP/slim-xdg"
+          rm -rf "$xdg"; mkdir -p "$xdg"
+          XDG_RUNTIME_DIR="$xdg" "$script" --version > "$RUNNER_TEMP/slim-run.out" \
+            2> "$RUNNER_TEMP/slim-run.err" || {
+            cat "$RUNNER_TEMP/slim-run.out" "$RUNNER_TEMP/slim-run.err" >&2
+            echo '外部启动脚本失败' >&2
+            exit 1
+          }
+          cat "$RUNNER_TEMP/slim-run.out"
+          grep -q 'labwc 0.8.3' "$RUNNER_TEMP/slim-run.out" || {
+            cat "$RUNNER_TEMP/slim-run.err" >&2
+            echo '外部启动脚本未输出 labwc 版本' >&2
+            exit 1
+          }
+          sleep 2
+          if [ -n "$(findmnt -A -rno TARGET | awk -v root="$rootfs" 'index($0, root "/") == 1 || $0 == root' || true)" ]; then
+            echo '外部启动脚本退出后仍有挂载未清理' >&2
+            findmnt -A -rno TARGET | grep -F "$rootfs" >&2 || true
+            exit 1
+          fi
+          for n in pipewire wireplumber pipewire-pulse dbus-daemon; do
+            found=0
+            for pid in $(pgrep -x "$n" 2>/dev/null || true); do
+              [ "$(readlink "/proc/$pid/root" 2>/dev/null || true)" = "$rootfs" ] && found=1
+            done
+            [ "$found" -eq 1 ] || { echo "服务未运行：$n" >&2; exit 1; }
+          done
+          for f in "$xdg"/anland-*.log; do
+            if grep -qE 'resource does not exist|api\.lua|Failed to connect to PipeWire|can.t load config' "$f"; then
+              cat "$f" >&2
+              echo "服务日志异常：$f" >&2
+              exit 1
+            fi
+          done
+          echo 'external launcher + services: OK'
+          cleanup_all
+          [ "$created_sock" -eq 1 ] && sudo rm -f /run/display.sock
+          [ "$created_dri" -eq 1 ] && sudo rmdir /dev/dri 2>/dev/null || true
+          ls -l /dev/null /dev/urandom >/dev/null
+          echo 'all validations passed'
+
+      - name: 生成清单与校验和
+        id: manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="${{ steps.package.outputs.asset }}"
+          out="${{ steps.package.outputs.out }}"
+          verify="$RUNNER_TEMP/slim-verify"
+          rootfs="$verify/labwc-slim/rootfs"
+          rel="$RUNNER_TEMP/slim-release"
+          rm -rf "$rel"; mkdir -p "$rel"
+          cp "$out/$asset" "$rel/"
+          cp "$verify/labwc-slim/start-labwc-rootfs.sh" "$rel/start-labwc-rootfs.sh"
+          chmod 755 "$rel/start-labwc-rootfs.sh"
+          sha="$(sha256sum "$rel/$asset" | awk '{print $1}')"
+          glibc_loader="$(chroot "$rootfs" /lib/ld-linux-aarch64.so.1 --version 2>&1 || true)"
+          glibc_loader="$(printf '%s\n' "$glibc_loader" | sed -n '1p')"
+          glibc_version="$(printf '%s' "$glibc_loader" | sed -n 's/.*Debian GLIBC \([^)]*\).*/\1/p')"
+          [ -n "$glibc_version" ] || glibc_version="$(printf '%s' "$glibc_loader" | sed -n 's/.*release version \([^ ]*\).*/\1/p')"
+          busybox_version="$(chroot "$rootfs" /usr/bin/busybox 2>&1 || true)"
+          busybox_version="$(printf '%s\n' "$busybox_version" | sed -n '1p')"
+          rootfs_bytes="$(du -sb "$rootfs" | awk '{print $1}')"
+          asset_bytes="$(stat -c %s "$rel/$asset")"
+          {
+            echo 'format=1'
+            echo "release_tag=$RELEASE_TAG"
+            echo "revision=run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            echo "generated_at=$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+            echo "source_repository=${{ steps.recipe.outputs.anland_repo }}"
+            echo "source_ref=${{ steps.recipe.outputs.anland_ref }}"
+            echo "source_commit=${{ steps.recipe.outputs.anland_commit }}"
+            echo "workflow_commit=$GITHUB_SHA"
+            echo "base_image=${{ steps.resolve.outputs.debian_image }}"
+            echo "base_image_digest=${{ steps.resolve.outputs.base_digest }}"
+            echo "labwc_release=${{ steps.resolve.outputs.labwc_release_url }}"
+            echo "labwc_asset=${{ steps.resolve.outputs.labwc_asset }}"
+            echo "labwc_version=${{ steps.resolve.outputs.labwc_version }}"
+            echo "xwayland_version=${{ steps.resolve.outputs.xwayland_version }}"
+            echo "mesa_repository=${{ steps.resolve.outputs.mesa_repo_url }}"
+            echo "mesa_release=${{ steps.resolve.outputs.mesa_release_url }}"
+            echo "mesa_tag=${{ steps.resolve.outputs.mesa_tag }}"
+            echo "mesa_asset=${{ steps.resolve.outputs.mesa_asset }}"
+            echo "mesa_commit=${{ steps.resolve.outputs.mesa_commit }}"
+            echo "mesa_version=${{ steps.resolve.outputs.mesa_version }}"
+            echo 'arch=arm64'
+            echo 'libc=glibc'
+            echo "glibc_version=$glibc_version"
+            echo "busybox_version=$busybox_version"
+            echo 'userland=busybox'
+            echo 'layout=chroot-rootfs'
+            echo 'rootfs=labwc-slim/rootfs'
+            echo 'launcher=labwc-slim/start-labwc-rootfs.sh'
+            echo 'xdg_runtime_dir=/xdg_dir'
+            echo 'anland_socket=/run/display.sock'
+            echo 'anland_drm_device=/dev/dri/renderD128'
+            echo 'features=wayland,xwayland,vulkan,gles2,egl,gbm,va,pipewire,wireplumber,libcamera,audio,video,xkb,fonts'
+            echo "asset=$asset"
+            echo "asset_bytes=$asset_bytes"
+            echo "asset_sha256=$sha"
+            echo "rootfs_bytes=$rootfs_bytes"
+          } > "$rel/labwc-slim-manifest"
+          (cd "$rel" && sha256sum "$asset" start-labwc-rootfs.sh labwc-slim-manifest > SHA256SUMS)
+          cat "$rel/labwc-slim-manifest"
+          {
+            echo "asset=$asset"
+            echo "asset_bytes=$asset_bytes"
+            echo "rootfs_bytes=$rootfs_bytes"
+            echo "glibc_version=$glibc_version"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 上传构建归档
+        uses: actions/upload-artifact@v6
+        with:
+          name: labwc-slim-arm64
+          path: ${{ runner.temp }}/slim-release/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: 发布 labwc-slim Release
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rel="$RUNNER_TEMP/slim-release"
+          tag="$RELEASE_TAG"
+          repo="$GITHUB_REPOSITORY"
+          asset="${{ steps.manifest.outputs.asset }}"
+          cat > "$rel/.notes.md" <<EOF
+          # labwc 最小 Debian 13 Slim rootfs（ARM64 / busybox）
+
+          用 Docker 官方 **Debian 13 Slim** 镜像直接搭建的 labwc/Anland 运行环境，
+          **不编译任何程序或依赖**：
+
+          - labwc 0.8.3 与 patched Xwayland 24.1.6 来自
+            [anland-labwc-packages](${{ steps.resolve.outputs.labwc_release_url }})
+            的 Debian 13 预编译 \`.deb\`；
+          - Mesa/Vulkan/EGL/DRI 驱动直接使用
+            [mesa-for-android-container](${{ steps.resolve.outputs.mesa_release_url }})
+            的 Latest Release（\`debian_trixie_arm64\` 资产，${{ steps.resolve.outputs.mesa_tag }}）；
+          - 其余依赖（PipeWire/WirePlumber/libcamera/Xwayland 依赖/字体/XKB 等）由
+            Debian 13 apt 安装；
+          - 安装 busybox 后卸载 bash、coreutils、procps、apt、dpkg、systemd 等，
+            最后在容器内执行 \`busybox --install -s /usr/bin\`。
+
+          - 版本：\`${{ steps.resolve.outputs.labwc_version }}\`
+          - 资产：\`$asset\`（解压得到 \`labwc-slim/rootfs\` 与 \`labwc-slim/start-labwc-rootfs.sh\`）
+          - 根文件系统：约 ${{ steps.manifest.outputs.asset_bytes }} 字节压缩 / 解压后约 ${{ steps.manifest.outputs.rootfs_bytes }} 字节
+          - 布局：chroot rootfs；busybox 用户态；Mesa \`${{ steps.resolve.outputs.mesa_version }}\`；glibc \`${{ steps.manifest.outputs.glibc_version }}\`
+
+          ## 使用
+
+          先确保 Anland display daemon 正在运行（默认 socket \`/run/display.sock\`），
+          并准备好 \`/dev/dri\`（kgsl 渲染节点）：
+
+          \`\`\`bash
+          tar -xzf $asset
+          cd labwc-slim
+          ./start-labwc-rootfs.sh
+          \`\`\`
+
+          启动脚本等价于下面的流程（并负责清理挂载）：
+
+          \`\`\`bash
+          export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-\$HOME/Wayland}"
+          mkdir -p rootfs/dev/dri "\$XDG_RUNTIME_DIR" rootfs/xdg_dir
+          touch rootfs/run/display.sock
+          sudo mount --bind /dev/dri/ rootfs/dev/dri
+          sudo mount -t proc proc rootfs/proc
+          sudo mount --bind /run/display.sock rootfs/run/display.sock
+          sudo mount --bind "\$XDG_RUNTIME_DIR" rootfs/xdg_dir
+          sudo chroot rootfs /bin/startlabwc-anland
+          \`\`\`
+
+          \`rootfs/startlabwc-anland\` 将 \`XDG_RUNTIME_DIR\` 固定为 \`/xdg_dir\`
+          （即宿主 \`XDG_RUNTIME_DIR\` 的绑定），并尽力启动私有 D-Bus 会话总线、
+          PipeWire、WirePlumber 与 \`pipewire-pulse\`；日志写入
+          \`\$XDG_RUNTIME_DIR/anland-*.log\`。Anland socket 为
+          \`/run/display.sock\`，DRM 节点为 \`/dev/dri/renderD128\`
+          （\`ANLAND_SOCKET\`/\`ANLAND_DRM_DEVICE\` 可覆盖）。
+
+          脚本退出后会卸载自动挂载的 \`/dev\` 节点、\`/proc\`、\`/sys\`、
+          display socket 与 \`/xdg_dir\`。需要保留挂载调试时可手动执行上面的命令。
+
+          旧版 \`labwc-portable\` 发布保留不变；本 Release 只发布 busybox 最小 rootfs。
+          构建仅验证链接、版本/帮助入口、服务启动与挂载清理，真实 GPU/显示/
+          输入/摄像头会话仍需在 Android kgsl 设备上验证。
+          EOF
+          if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+            gh release upload "$tag" "$rel/$asset" "$rel/start-labwc-rootfs.sh" \
+              "$rel/labwc-slim-manifest" "$rel/SHA256SUMS" --repo "$repo" --clobber
+            gh release edit "$tag" --repo "$repo" \
+              --title "labwc 最小 Debian 13 Slim rootfs（ARM64 / busybox）" \
+              --notes-file "$rel/.notes.md" --draft=false --latest=false
+          else
+            if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+              git tag "$tag" "$GITHUB_SHA"
+              git push origin "refs/tags/$tag"
+            fi
+            gh release create "$tag" "$rel/$asset" "$rel/start-labwc-rootfs.sh" \
+              "$rel/labwc-slim-manifest" "$rel/SHA256SUMS" --repo "$repo" \
+              --title "labwc 最小 Debian 13 Slim rootfs（ARM64 / busybox）" \
+              --notes-file "$rel/.notes.md" --latest=false --target "$GITHUB_SHA"
+          fi
+          echo "已发布 $GITHUB_SERVER_URL/$repo/releases/tag/$tag"
+
+      - name: 清理 Docker 与临时目录
+        if: always()
+        shell: bash
+        run: |
+          set -u
+          image="labwc-slim:${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          docker rm -f "$(docker ps -aq --filter "ancestor=$image" 2>/dev/null || true)" 2>/dev/null || true
+          docker rmi -f "$image" 2>/dev/null || true
+          for root in "$RUNNER_TEMP/slim-verify/labwc-slim/rootfs"; do
+            [ -d "$root" ] || continue
+            for t in "$root/dev" "$root/proc" "$root/sys"; do
+              sudo umount -R "$t" 2>/dev/null || sudo umount -l "$t" 2>/dev/null || true
+            done
+          done
+          for n in pipewire wireplumber pipewire-pulse dbus-daemon; do
+            for pid in $(pgrep -x "$n" 2>/dev/null || true); do
+              root="$(readlink "/proc/$pid/root" 2>/dev/null || true)"
+              case "$root" in "$RUNNER_TEMP"/slim-verify/*) sudo kill "$pid" 2>/dev/null || true ;; esac
+            done
+          done
+          rm -rf "$RUNNER_TEMP/anland-src" "$RUNNER_TEMP/slim-context" "$RUNNER_TEMP/slim-stage" \
+            "$RUNNER_TEMP/slim-out" "$RUNNER_TEMP/slim-verify" \
+            "$RUNNER_TEMP/slim-release" "$RUNNER_TEMP/slim-xdg" \
+            "$RUNNER_TEMP/labwc-debs" "$RUNNER_TEMP/labwc-debs.tar.gz" \
+            "$RUNNER_TEMP/mesa.tar.gz" "$RUNNER_TEMP/rootfs.tar" \
+            "$RUNNER_TEMP/slim-labwc.out" "$RUNNER_TEMP/slim-labwc.err" \
+            "$RUNNER_TEMP/slim-run.out" "$RUNNER_TEMP/slim-run.err" \
+            "$RUNNER_TEMP/slim-cmd.out" "$RUNNER_TEMP/slim-busybox.out" 2>/dev/null || true
