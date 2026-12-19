@@ -211,9 +211,18 @@ jobs:
         run: |
           set -euo pipefail
           sync
-          sudo umount -R "$ROOT" || { sleep 2; sudo umount -R "$ROOT"; }
-          if [ -n "$(findmnt -Rno TARGET "$ROOT" 2>/dev/null || true)" ]; then
-            findmnt -R "$ROOT" >&2 || true
+          # $ROOT itself is not a mountpoint, so "umount -R $ROOT" refuses to
+          # recurse.  Unmount every mount below it, deepest first.
+          targets="$(findmnt -A -rno TARGET | \
+            awk -v root="$ROOT" 'index($0, root "/") == 1 || $0 == root' | sort -r)"
+          while IFS= read -r target; do
+            [ -n "$target" ] || continue
+            sudo umount "$target" || { sleep 2; sudo umount "$target"; }
+          done <<< "$targets"
+          remaining="$(findmnt -A -rno TARGET | \
+            awk -v root="$ROOT" 'index($0, root "/") == 1 || $0 == root' || true)"
+          if [ -n "$remaining" ]; then
+            printf '%s\n' "$remaining" >&2
             echo "chroot 仍有挂载点，拒绝打包/删除" >&2
             exit 1
           fi
@@ -461,10 +470,27 @@ jobs:
         shell: bash
         run: |
           root="${{ steps.chroot.outputs.root }}"
+          unmount_tree() {
+            local target_root="$1" targets target
+            [ -n "$target_root" ] || return 0
+            targets="$(findmnt -A -rno TARGET | \
+              awk -v root="$target_root" 'index($0, root "/") == 1 || $0 == root' | sort -r)"
+            while IFS= read -r target; do
+              [ -n "$target" ] || continue
+              sudo umount "$target" 2>/dev/null ||
+                sudo umount -l "$target" 2>/dev/null || true
+            done <<< "$targets"
+          }
+          mounted_under() {
+            local target_root="$1"
+            [ -n "$target_root" ] || return 1
+            findmnt -A -rno TARGET | \
+              awk -v root="$target_root" 'index($0, root "/") == 1 || $0 == root'
+          }
           if [ -n "$root" ]; then
-            sudo umount -R "$root" 2>/dev/null || true
-            # Never descend into a still-mounted /dev or /sys bind when deleting.
-            if [ -z "$(findmnt -Rno TARGET "$root" 2>/dev/null || true)" ]; then
+            unmount_tree "$root"
+            # Never descend into a still-mounted /sys or /dev when deleting.
+            if [ -z "$(mounted_under "$root" || true)" ]; then
               sudo rm -rf --one-file-system "$root" 2>/dev/null || true
             fi
           fi
@@ -473,7 +499,8 @@ jobs:
             "$RUNNER_TEMP/portable-xdg" "$RUNNER_TEMP/portable-out" \
             "$RUNNER_TEMP/portable-release" "$RUNNER_TEMP/dak" \
             "$RUNNER_TEMP/debian-archive-keyring.deb" 2>/dev/null || true
-          sudo umount -R "$GITHUB_WORKSPACE/.portable-prefix" 2>/dev/null || true
-          if [ -z "$(findmnt -Rno TARGET "$GITHUB_WORKSPACE/.portable-prefix" 2>/dev/null || true)" ]; then
-            sudo rm -rf --one-file-system "$GITHUB_WORKSPACE/.portable-prefix" 2>/dev/null || true
+          fallback="$GITHUB_WORKSPACE/.portable-prefix"
+          unmount_tree "$fallback"
+          if [ -z "$(mounted_under "$fallback" || true)" ]; then
+            sudo rm -rf --one-file-system "$fallback" 2>/dev/null || true
           fi
