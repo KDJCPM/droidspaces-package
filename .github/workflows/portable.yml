@@ -265,9 +265,11 @@ jobs:
           for path in \
             usr/bin/labwc usr/bin/labwc.bin usr/bin/anland-env \
             usr/bin/startlabwc-anland usr/bin/Xwayland \
+            usr/bin/pipewire-pulse usr/bin/pkill \
             usr/libexec/labwc-portable/Xwayland \
             usr/libexec/labwc-portable/foot \
             usr/libexec/labwc-portable/pipewire \
+            usr/libexec/labwc-portable/pipewire-pulse \
             usr/libexec/labwc-portable/wireplumber \
             usr/lib/ld-linux-aarch64.so.1 \
             usr/lib/libwlroots-0.18.so usr/lib/libdisplay_producer.so \
@@ -303,18 +305,32 @@ jobs:
           rm -rf "$pw_xdg"
           mkdir -p "$pw_xdg"
           chmod 700 "$pw_xdg"
-          timeout 3 env XDG_RUNTIME_DIR="$pw_xdg" "$prefix/bin/pipewire" \
+          timeout 5 env XDG_RUNTIME_DIR="$pw_xdg" "$prefix/bin/pipewire" \
             > "$RUNNER_TEMP/portable-pw.log" 2>&1 &
           pw_job=$!
+          sleep 1
+          timeout 4 env XDG_RUNTIME_DIR="$pw_xdg" "$prefix/bin/pipewire-pulse" \
+            > "$RUNNER_TEMP/portable-pulse.log" 2>&1 &
+          pulse_job=$!
           sleep 2
-          if grep -qE "can't load config|failed to create context|No such file" \
-            "$RUNNER_TEMP/portable-pw.log"; then
+          if grep -qE "can't load config|failed to create context|Resource temporarily unavailable|No such file" \
+            "$RUNNER_TEMP/portable-pw.log" "$RUNNER_TEMP/portable-pulse.log"; then
             cat "$RUNNER_TEMP/portable-pw.log" >&2
-            kill "$pw_job" 2>/dev/null || true
+            cat "$RUNNER_TEMP/portable-pulse.log" >&2
+            kill "$pulse_job" "$pw_job" 2>/dev/null || true
+            wait "$pulse_job" 2>/dev/null || true
             wait "$pw_job" 2>/dev/null || true
-            echo 'PipeWire 无法加载包内配置（argv[0]/配置路径回归）' >&2
+            echo 'PipeWire/pipewire-pulse 无法加载包内配置（argv[0]/配置路径回归）' >&2
             exit 1
           fi
+          if ! kill -0 "$pulse_job" 2>/dev/null; then
+            cat "$RUNNER_TEMP/portable-pulse.log" >&2
+            echo 'pipewire-pulse 未能保持运行' >&2
+            kill "$pw_job" 2>/dev/null || true
+            wait "$pw_job" 2>/dev/null || true
+            exit 1
+          fi
+          wait "$pulse_job" 2>/dev/null || true
           wait "$pw_job" 2>/dev/null || true
 
           env -i PATH=/usr/bin:/bin HOME=/tmp XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
