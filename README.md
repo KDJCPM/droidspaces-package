@@ -63,7 +63,7 @@ sudo bash install-tui.sh --source github
   sudo mount --bind /sys labwc-portable/sys
   sudo chroot labwc-portable /bin/startlabwc-anland
   ```
-  也可以不 chroot、直接运行 `labwc-portable/bin/startlabwc-anland`（启动器按自身路径计算 `$PREFIX`，显式调用随包的 Debian 13 动态链接器）。两种方式都需要可用的 Anland display daemon（默认 socket `/run/display.sock`，可用 `ANLAND_SOCKET` 覆盖）与 kgsl 渲染节点（`/dev/dri/renderD128`，可用 `ANLAND_DRM_DEVICE` 覆盖）。详见 `producers/labwc/Portable/README.md`。
+  也可以不 chroot、直接运行 `labwc-portable/bin/startlabwc-anland`（启动器按自身路径计算 `$PREFIX`，显式调用随包的 Debian 13 动态链接器）。`startlabwc-anland` 会尽力启动私有 D-Bus 会话总线、PipeWire、WirePlumber 与 `pipewire-pulse`，日志写入 `$XDG_RUNTIME_DIR/anland-*.log`。两种方式都需要可用的 Anland display daemon（默认 socket `/run/display.sock`，可用 `ANLAND_SOCKET` 覆盖）与 kgsl 渲染节点（`/dev/dri/renderD128`，可用 `ANLAND_DRM_DEVICE` 覆盖）。详见 `producers/labwc/Portable/README.md`。
 - **Mesa / Hangover Wine / Wine 字体**：可直接使用 TUI，也可从对应 Release 下载独立渲染好的单文件脚本（发布时通过 `scripts/render-standalone-installer.sh` 自动内联 `lib/operation-common.sh`）运行，例如 `sudo bash install-mesa.sh --1`。
 
 安装器通用参数：`-1`/`--1`、`-2`/`--2`、`-3`/`--3` 分别选择 GitHub、`gh-proxy.com` 代理和 CNB，`--uninstall` 用于卸载。
