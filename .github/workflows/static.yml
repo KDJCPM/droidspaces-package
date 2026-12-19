@@ -98,18 +98,22 @@ jobs:
           bin="$extract/labwc-static/labwc"
           [ -x "$bin" ] || { echo 'tar 包缺少 labwc 可执行文件' >&2; exit 1; }
           file "$bin"
-          if readelf -d "$bin" 2>/dev/null | grep -q NEEDED; then
+          # 先捕获输出再匹配，避免 pipefail 下 grep -q 提前退出导致 SIGPIPE。
+          dyn="$(readelf -d "$bin" 2>/dev/null || true)"
+          if printf '%s\n' "$dyn" | grep -q NEEDED; then
             echo '静态校验失败：ELF 存在 DT_NEEDED 动态依赖' >&2
-            readelf -d "$bin"
+            printf '%s\n' "$dyn"
             exit 1
           fi
-          if readelf -l "$bin" 2>/dev/null | grep -q INTERP; then
+          prog="$(readelf -l "$bin" 2>/dev/null || true)"
+          if printf '%s\n' "$prog" | grep -q INTERP; then
             echo '静态校验失败：ELF 存在动态解释器（INTERP）' >&2
             exit 1
           fi
           "$bin" --version
+          tar_list="$(tar -tzf "$tar_file")"
           for need in labwc-static/anland-env labwc-static/xkb/rules/evdev.xml; do
-            tar -tzf "$tar_file" | grep -qx "$need" || { echo "tar 包缺少 $need" >&2; exit 1; }
+            printf '%s\n' "$tar_list" | grep -qx "$need" || { echo "tar 包缺少 $need" >&2; exit 1; }
           done
           echo '静态可执行文件校验通过（无 DT_NEEDED、无 INTERP，可直接运行）'
 
