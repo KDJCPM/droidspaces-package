@@ -1,0 +1,206 @@
+name: static
+run-name: labwc 静态可执行文件 ${{ github.run_number }}
+
+# 仅为 labwc 添加：完全静态（musl + wlroots pixman 软件渲染 + Anland 后端）编译
+# labwc，发布静态可执行文件的 tar 包。原 Anland 软件包工作流继续发布各发行版 .deb。
+on:
+  schedule:
+    # 每天北京时间 08:00（UTC 00:00）随其他 Anland 流水线一起构建。
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+    inputs:
+      anland_repo:
+        description: Anland 源码仓库（含 producers/labwc/Static 静态构建配方）
+        required: true
+        type: string
+        default: https://github.com/KDJCPM/anland.git
+      anland_ref:
+        description: Anland 分支、标签或提交
+        required: true
+        type: string
+        default: legacy
+      publish_release:
+        description: 发布到 labwc-static Release（手动测试时可关闭）
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  STATIC_VERSION: 0.8.3+anland5
+  STATIC_TAG: labwc-static
+  ANLAND_REPO_INPUT: ${{ inputs.anland_repo }}
+  ANLAND_REF_INPUT: ${{ inputs.anland_ref }}
+
+jobs:
+  labwc-static:
+    name: 构建 labwc 静态可执行文件（ARM64）
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - name: 检出工作流脚本
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+
+      - name: 解析 Anland 源码提交并检查 Static 配方
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="${ANLAND_REPO_INPUT:-https://github.com/KDJCPM/anland.git}"
+          ref="${ANLAND_REF_INPUT:-legacy}"
+          src="$RUNNER_TEMP/anland-src"
+          rm -rf "$src"
+          git init --quiet "$src"
+          git -C "$src" remote add origin "$repo"
+          git -C "$src" fetch --quiet --depth=1 origin "$ref"
+          commit="$(git -C "$src" rev-parse FETCH_HEAD)"
+          git -C "$src" cat-file -e "${commit}:producers/labwc/Static/build-static.sh" || {
+            echo "所选 Anland 提交缺少 producers/labwc/Static/build-static.sh；请先推送静态构建配方。" >&2
+            exit 1
+          }
+          git -C "$src" checkout --quiet --detach "$commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "Anland source: $repo @ $ref -> $commit"
+
+      - name: 在 Alpine 容器中构建完全静态 labwc
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/anland-src"
+          out="$RUNNER_TEMP/static-out"
+          rm -rf "$out"
+          mkdir -p "$out"
+          docker run --rm --platform linux/arm64 \
+            -v "$src:/anland:ro" \
+            -v "$out:/out" \
+            -e ARTIFACTS_DIR=/out \
+            -e WORKDIR=/work \
+            -e JOBS=4 \
+            alpine:edge /bin/sh -c \
+            'apk add --no-cache bash >/dev/null && bash /anland/producers/labwc/Static/build-static.sh'
+          ls -la "$out"
+
+      - name: 校验静态可执行文件
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/static-out"
+          tar_file=$(find "$out" -maxdepth 1 -name 'labwc-static-*-arm64.tar.gz' -print -quit)
+          [ -n "$tar_file" ] || { echo '未找到 labwc-static tar 包' >&2; exit 1; }
+          extract="$RUNNER_TEMP/static-extract"
+          rm -rf "$extract"
+          mkdir -p "$extract"
+          tar -xzf "$tar_file" -C "$extract"
+          bin="$extract/labwc-static/labwc"
+          [ -x "$bin" ] || { echo 'tar 包缺少 labwc 可执行文件' >&2; exit 1; }
+          file "$bin"
+          if readelf -d "$bin" 2>/dev/null | grep -q NEEDED; then
+            echo '静态校验失败：ELF 存在 DT_NEEDED 动态依赖' >&2
+            readelf -d "$bin"
+            exit 1
+          fi
+          if readelf -l "$bin" 2>/dev/null | grep -q INTERP; then
+            echo '静态校验失败：ELF 存在动态解释器（INTERP）' >&2
+            exit 1
+          fi
+          "$bin" --version
+          for need in labwc-static/anland-env labwc-static/xkb/rules/evdev.xml; do
+            tar -tzf "$tar_file" | grep -qx "$need" || { echo "tar 包缺少 $need" >&2; exit 1; }
+          done
+          echo '静态可执行文件校验通过（无 DT_NEEDED、无 INTERP，可直接运行）'
+
+      - name: 生成静态发布清单与校验和
+        id: manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/static-out"
+          rel="$RUNNER_TEMP/static-release"
+          rm -rf "$rel"
+          mkdir -p "$rel"
+          tar_file=$(find "$out" -maxdepth 1 -name 'labwc-static-*-arm64.tar.gz' -print -quit)
+          cp "$tar_file" "$rel/"
+          asset="$(basename "$tar_file")"
+          sha="$(sha256sum "$rel/$asset" | awk '{print $1}')"
+          commit="${{ steps.resolve.outputs.commit }}"
+          {
+            echo 'format=1'
+            echo "release_tag=$STATIC_TAG"
+            echo "revision=run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            echo "generated_at=$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+            echo "source_repository=${ANLAND_REPO_INPUT:-https://github.com/KDJCPM/anland.git}"
+            echo "source_ref=${ANLAND_REF_INPUT:-legacy}"
+            echo "source_commit=$commit"
+            echo "version=$STATIC_VERSION"
+            echo "arch=arm64"
+            echo "libc=musl"
+            echo "renderer=pixman"
+            echo "static=1"
+            echo "asset=$asset"
+            echo "asset_sha256=$sha"
+          } > "$rel/labwc-static-manifest"
+          (cd "$rel" && sha256sum "$asset" labwc-static-manifest > SHA256SUMS)
+          cat "$rel/labwc-static-manifest"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+
+      - name: 上传构建归档
+        uses: actions/upload-artifact@v6
+        with:
+          name: labwc-static-arm64
+          path: ${{ runner.temp }}/static-release/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: 发布 labwc-static Release
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rel="$RUNNER_TEMP/static-release"
+          tag="$STATIC_TAG"
+          repo="$GITHUB_REPOSITORY"
+          asset="${{ steps.manifest.outputs.asset }}"
+          commit="${{ steps.resolve.outputs.commit }}"
+          cat > "$rel/.notes.md" <<EOF
+          # labwc 静态可执行文件（ARM64）
+
+          完全静态编译的 labwc（musl libc + wlroots pixman 软件渲染 + Anland v5 后端），
+          ELF 无 DT_NEEDED、无动态解释器，不依赖 EGL/GLES/Mesa，可在任何现代 Linux 内核
+          （包括 Android 容器）上运行。
+
+          - 版本：\`$STATIC_VERSION\`（labwc 0.8.3 + Anland）
+          - 来源：\`${ANLAND_REPO_INPUT:-https://github.com/KDJCPM/anland.git}\` @ \`$commit\`
+          - 资产：\`$asset\`（解压得到 \`labwc-static/\`：\`labwc\`、\`anland-env\`、\`xkb/\`）
+
+          ## 使用
+
+          \`\`\`bash
+          tar -xzf $asset
+          cd labwc-static
+          ./labwc
+          \`\`\`
+
+          默认值：\`ANLAND_SOCKET=/run/display.sock\`、\`XDG_RUNTIME_DIR=\$HOME/Wayland\`、
+          \`XKB_CONFIG_ROOT\` 优先使用同目录 \`xkb/\`。仍可通过环境变量与 labwc 常规参数覆盖。
+
+          原 Anland 软件包工作流继续发布各发行版 \`.deb\`；本 Release 只发布静态可执行文件 tar 包。
+          \`labwc-static-manifest\` 记录来源提交与 SHA-256；\`SHA256SUMS\` 校验资产。
+          EOF
+          if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+            gh release upload "$tag" "$rel/$asset" "$rel/labwc-static-manifest" "$rel/SHA256SUMS" --repo "$repo" --clobber
+            gh release edit "$tag" --repo "$repo" --title "labwc 静态可执行文件（ARM64）" --notes-file "$rel/.notes.md" --draft=false --latest=false
+          else
+            if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+              git tag "$tag" "$GITHUB_SHA"
+              git push origin "refs/tags/$tag"
+            fi
+            gh release create "$tag" "$rel/$asset" "$rel/labwc-static-manifest" "$rel/SHA256SUMS" \
+              --repo "$repo" --title "labwc 静态可执行文件（ARM64）" --notes-file "$rel/.notes.md" --latest=false --target "$GITHUB_SHA"
+          fi
+          echo "已发布 $GITHUB_SERVER_URL/$repo/releases/tag/$tag"
