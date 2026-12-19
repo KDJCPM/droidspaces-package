@@ -1,0 +1,462 @@
+name: portable
+run-name: labwc 可移植 Glibc 前缀包 ${{ github.run_number }}
+
+# 为 labwc 构建保留全部功能（kgsl/Turnip GPU、Vulkan、Xwayland、PipeWire 音频/相机、
+# XKB、GLES2）的可移植 Glibc 前缀包：在工作流中创建 Debian 13 (trixie) arm64
+# chroot，编译 labwc/wlroots/Anland 后端/Xwayland 与完整运行时依赖，并从
+# mesa-for-android-container 源码编译 Vulkan/Freedreno 驱动；产物根路径为
+# $PREFIX，依赖使用 $ORIGIN 寻址，动态链接器使用 Debian 13 的 ld-linux。
+on:
+  schedule:
+    # 每天北京时间 08:00（UTC 00:00）随其他 Anland 流水线一起构建。
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+    inputs:
+      anland_repo:
+        description: Anland 源码仓库（含 producers/labwc/Portable 可移植配方）
+        required: true
+        type: string
+        default: https://github.com/KDJCPM/anland.git
+      anland_ref:
+        description: Anland 分支、标签或提交
+        required: true
+        type: string
+        default: legacy
+      mesa_repo:
+        description: mesa-for-android-container 源码仓库
+        required: true
+        type: string
+        default: https://github.com/lfdevs/mesa-for-android-container.git
+      mesa_ref:
+        description: Mesa 源码分支、标签或提交（默认固定到发布标签）
+        required: true
+        type: string
+        default: mesa-27.0.0-devel-20261129-r1
+      publish_release:
+        description: 发布到 labwc-portable Release（手动测试时可关闭）
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  PORTABLE_VERSION: 0.8.3+anland5
+  PORTABLE_TAG: labwc-portable
+  ANLAND_REPO_INPUT: ${{ inputs.anland_repo }}
+  ANLAND_REF_INPUT: ${{ inputs.anland_ref }}
+  MESA_REPO_INPUT: ${{ inputs.mesa_repo }}
+  MESA_REF_INPUT: ${{ inputs.mesa_ref }}
+  JOBS: 4
+
+jobs:
+  labwc-portable:
+    name: 构建 labwc 可移植 Glibc 前缀包（ARM64 / Debian 13）
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    steps:
+      - name: 检出工作流脚本
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+
+      - name: 释放磁盘空间
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/local/lib/node_modules /opt/az 2>/dev/null || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 解析 Anland 与 Mesa 源码提交
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          anland_repo="${ANLAND_REPO_INPUT:-https://github.com/KDJCPM/anland.git}"
+          anland_ref="${ANLAND_REF_INPUT:-legacy}"
+          mesa_repo="${MESA_REPO_INPUT:-https://github.com/lfdevs/mesa-for-android-container.git}"
+          mesa_ref="${MESA_REF_INPUT:-mesa-27.0.0-devel-20261129-r1}"
+
+          anland_src="$RUNNER_TEMP/anland-src"
+          rm -rf "$anland_src"
+          git init --quiet "$anland_src"
+          git -C "$anland_src" remote add origin "$anland_repo"
+          git -C "$anland_src" fetch --quiet --depth=1 origin "$anland_ref"
+          anland_commit="$(git -C "$anland_src" rev-parse FETCH_HEAD)"
+          for path in \
+            producers/labwc/Portable/build.sh \
+            producers/labwc/Portable/anland-env.sh \
+            producers/labwc/Portable/startup.sh \
+            producers/labwc/Portable/startlabwc-anland.sh \
+            producers/labwc/Portable/fixups.py \
+            producers/labwc/Portable/sources.conf \
+            producers/labwc/Portable/README.md \
+            producers/labwc/Debian13_v5/wlroots.patch \
+            producers/labwc/Debian13_v5/labwc.patch \
+            producers/labwc/Debian13_v5/xwayland.patch \
+            producers/labwc/anland_backend/anland.c \
+            producers/common/latest-source.sh \
+            CMakeLists.txt \
+            libdisplay_producer/display_producer.h \
+            LICENSE; do
+            git -C "$anland_src" cat-file -e "${anland_commit}:$path" || {
+              echo "所选 Anland 提交缺少 $path；请先推送可移植构建配方及共享文件。" >&2
+              exit 1
+            }
+          done
+          git -C "$anland_src" checkout --quiet --detach "$anland_commit"
+
+          mesa_src="$RUNNER_TEMP/mesa-src"
+          rm -rf "$mesa_src"
+          git init --quiet "$mesa_src"
+          git -C "$mesa_src" remote add origin "$mesa_repo"
+          git -C "$mesa_src" fetch --quiet --depth=1 origin "$mesa_ref"
+          mesa_commit="$(git -C "$mesa_src" rev-parse FETCH_HEAD)"
+          for path in meson.build VERSION; do
+            git -C "$mesa_src" cat-file -e "${mesa_commit}:$path" || {
+              echo "所选 Mesa 提交缺少 $path；请检查 mesa_ref。" >&2
+              exit 1
+            }
+          done
+          git -C "$mesa_src" checkout --quiet --detach "$mesa_commit"
+
+          {
+            echo "anland_commit=$anland_commit"
+            echo "mesa_commit=$mesa_commit"
+          } >> "$GITHUB_OUTPUT"
+          echo "Anland: $anland_repo @ $anland_ref -> $anland_commit"
+          echo "Mesa:   $mesa_repo @ $mesa_ref -> $mesa_commit"
+
+      - name: 准备 Debian 13 chroot（debootstrap）
+        id: chroot
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq debootstrap
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/debian-archive-keyring.deb" \
+            "https://deb.debian.org/debian/pool/main/d/debian-archive-keyring/debian-archive-keyring_2025.1_all.deb"
+          rm -rf "$RUNNER_TEMP/dak"
+          dpkg-deb -x "$RUNNER_TEMP/debian-archive-keyring.deb" "$RUNNER_TEMP/dak"
+          keyring="$RUNNER_TEMP/dak/usr/share/keyrings/debian-archive-keyring.gpg"
+          [ -s "$keyring" ] || { echo 'Debian archive keyring missing' >&2; exit 1; }
+
+          # /tmp is a nodev tmpfs on some hosts; chroot needs a normal filesystem.
+          root="$RUNNER_TEMP/labwc-prefix"
+          opts="$(findmnt -no OPTIONS --target "$RUNNER_TEMP" 2>/dev/null || true)"
+          if printf '%s' "$opts" | grep -qE 'nodev|noexec'; then
+            root="$GITHUB_WORKSPACE/.portable-prefix"
+          fi
+          echo "root=$root" >> "$GITHUB_OUTPUT"
+          sudo rm -rf "$root"
+          sudo debootstrap --arch=arm64 --variant=minbase --keyring="$keyring" \
+            trixie "$root" https://deb.debian.org/debian
+          sudo cp /etc/resolv.conf "$root/etc/resolv.conf"
+
+          mkdir -p "$RUNNER_TEMP/work"
+          sudo mkdir -p "$root/anland" "$root/mesa" "$root/work"
+          sudo mount --bind "$RUNNER_TEMP/anland-src" "$root/anland"
+          sudo mount --bind "$RUNNER_TEMP/mesa-src" "$root/mesa"
+          sudo mount --bind "$RUNNER_TEMP/work" "$root/work"
+          sudo mount --rbind /dev "$root/dev"
+          sudo mount --rbind /sys "$root/sys"
+          sudo mount -t proc proc "$root/proc"
+          echo "Debian 13 chroot ready at $root"
+
+      - name: 在 Debian 13 chroot 中构建可移植前缀
+        shell: bash
+        env:
+          ROOT: ${{ steps.chroot.outputs.root }}
+        run: |
+          set -euo pipefail
+          sudo chroot "$ROOT" /usr/bin/env -i \
+            HOME=/root \
+            PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+            JOBS="$JOBS" VERSION="$PORTABLE_VERSION" \
+            MESA_SRC=/mesa WORKDIR=/work/build ARTIFACTS_DIR=/work/out \
+            /bin/bash /anland/producers/labwc/Portable/build.sh
+
+      - name: 在 chroot 中冒烟测试
+        shell: bash
+        env:
+          ROOT: ${{ steps.chroot.outputs.root }}
+        run: |
+          set -euo pipefail
+          sudo chroot "$ROOT" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin \
+            XDG_RUNTIME_DIR=/tmp/xdg /bin/labwc --version
+          sudo chroot "$ROOT" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin \
+            XDG_RUNTIME_DIR=/tmp/xdg /bin/Xwayland -version > "$RUNNER_TEMP/xwayland-version.txt" 2>&1 || true
+          head -n 2 "$RUNNER_TEMP/xwayland-version.txt" || true
+          sudo chroot "$ROOT" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin \
+            XDG_RUNTIME_DIR=/tmp/xdg /bin/anland-env /usr/bin/env |
+            grep -E '^(PREFIX|XKB_CONFIG_ROOT|XDG_RUNTIME_DIR|ANLAND_SOCKET|ANLAND_DRM_DEVICE)='
+
+      - name: 卸载 chroot 并打包可移植前缀
+        id: package
+        shell: bash
+        env:
+          ROOT: ${{ steps.chroot.outputs.root }}
+        run: |
+          set -euo pipefail
+          sync
+          sudo umount -R "$ROOT" || { sleep 2; sudo umount -R "$ROOT"; }
+          sudo rmdir "$ROOT/anland" "$ROOT/mesa" "$ROOT/work" 2>/dev/null || true
+          sudo rm -f "$ROOT/etc/resolv.conf" "$ROOT/etc/hostname"
+
+          out="$RUNNER_TEMP/portable-out"
+          rm -rf "$out"
+          mkdir -p "$out"
+          base="$(basename "$ROOT")"
+          parent="$(dirname "$ROOT")"
+          asset="labwc-portable-${PORTABLE_VERSION}-arm64.tar.gz"
+          sudo tar --numeric-owner --owner=0 --group=0 -C "$parent" \
+            --exclude="${base}/proc/*" --exclude="${base}/sys/*" \
+            --exclude="${base}/dev/*" --exclude="${base}/tmp/*" \
+            --exclude="${base}/root/*" --exclude="${base}/var/cache/*" \
+            --exclude="${base}/var/log/*" \
+            --transform="s,^${base},labwc-portable," \
+            -czf "$out/$asset" "$base"
+          sudo chown "$(id -u):$(id -g)" "$out/$asset"
+          ls -lh "$out/$asset"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+
+      - name: 校验归档与可迁移运行
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="${{ steps.package.outputs.asset }}"
+          out="$RUNNER_TEMP/portable-out"
+          extract="$RUNNER_TEMP/portable-extract"
+          rm -rf "$extract"
+          mkdir -p "$extract"
+          tar -xzf "$out/$asset" -C "$extract"
+          prefix="$extract/labwc-portable"
+
+          [ -L "$prefix/bin" ] && [ "$(readlink "$prefix/bin")" = usr/bin ] || {
+            echo 'bin -> usr/bin symlink missing' >&2; exit 1; }
+          [ -L "$prefix/lib" ] && [ "$(readlink "$prefix/lib")" = usr/lib ] || {
+            echo 'lib -> usr/lib symlink missing' >&2; exit 1; }
+          for path in \
+            usr/bin/labwc usr/bin/labwc.bin usr/bin/anland-env \
+            usr/bin/startlabwc-anland usr/bin/Xwayland \
+            usr/lib/ld-linux-aarch64.so.1 \
+            usr/lib/libwlroots-0.18.so usr/lib/libdisplay_producer.so \
+            usr/lib/libvulkan_freedreno.so usr/lib/libEGL.so.1 \
+            usr/share/X11/xkb/rules/evdev.xml \
+            usr/share/glvnd/egl_vendor.d/50_mesa.json; do
+            [ -e "$prefix/$path" ] || { echo "归档缺少 $path" >&2; exit 1; }
+          done
+          ls "$prefix/usr/share/vulkan/icd.d"/freedreno_icd*.json >/dev/null
+          ls "$prefix/usr/lib"/dri/*_dri.so >/dev/null
+          file "$prefix/lib/ld-linux-aarch64.so.1"
+          loader_version="$("$prefix/lib/ld-linux-aarch64.so.1" --version 2>&1 | head -n 1 || true)"
+          echo "$loader_version"
+          printf '%s' "$loader_version" | grep -q 'Debian GLIBC' || {
+            echo '动态链接器不是 Debian 13 glibc loader' >&2; exit 1; }
+
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/portable-xdg"
+          rm -rf "$XDG_RUNTIME_DIR"
+          mkdir -p "$XDG_RUNTIME_DIR"
+          "$prefix/bin/labwc" --version
+          "$prefix/bin/labwc" --help >/dev/null
+          xwl_version="$("$prefix/bin/Xwayland" -version 2>&1 || true)"
+          printf '%s\n' "$xwl_version" | head -n 2
+          "$prefix/bin/foot" --version
+          "$prefix/bin/fuzzel" --version
+          "$prefix/bin/pipewire" --version
+          "$prefix/bin/wireplumber" --version
+          "$prefix/bin/dbus-daemon" --version
+
+          env -i PATH=/usr/bin:/bin HOME=/tmp XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+            "$prefix/bin/anland-env" /usr/bin/env > "$RUNNER_TEMP/portable-env.out"
+          grep -Fqx "PREFIX=$prefix" "$RUNNER_TEMP/portable-env.out"
+          grep -Fqx "XKB_CONFIG_ROOT=$prefix/usr/share/X11/xkb" "$RUNNER_TEMP/portable-env.out"
+          grep -Fqx "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" "$RUNNER_TEMP/portable-env.out"
+          grep -Fqx "ANLAND_SOCKET=/run/display.sock" "$RUNNER_TEMP/portable-env.out"
+          grep -Fqx "ANLAND_DRM_DEVICE=/dev/dri/renderD128" "$RUNNER_TEMP/portable-env.out"
+
+          # $ORIGIN RUNPATHs: the bundled loader must resolve every library from
+          # the relocated prefix, without the host's ld.so cache.
+          for bin in labwc.bin Xwayland.anland-real foot.anland-real \
+            fuzzel.anland-real pipewire.anland-real wireplumber.anland-real; do
+            [ -e "$prefix/usr/bin/$bin" ] || continue
+            listing="$("$prefix/lib/ld-linux-aarch64.so.1" --inhibit-cache --list \
+              "$prefix/usr/bin/$bin" 2>&1 || true)"
+            if printf '%s\n' "$listing" | grep -q 'not found'; then
+              printf '%s\n' "$listing" >&2
+              echo "可迁移运行缺少依赖：$bin" >&2
+              exit 1
+            fi
+            printf '%s\n' "$listing" | grep -qF -- "$prefix/" || {
+              echo "$bin 未通过 \$ORIGIN 从 $prefix 解析依赖" >&2
+              printf '%s\n' "$listing" >&2
+              exit 1
+            }
+            if printf '%s\n' "$listing" | grep -qE '=> /(usr/)?lib/'; then
+              echo "$bin 解析到了宿主 /usr/lib 或 /lib 的库" >&2
+              printf '%s\n' "$listing" >&2
+              exit 1
+            fi
+          done
+          rpath="$(readelf -d "$prefix/usr/bin/labwc.bin" | sed -n 's/.*RUNPATH.*\[\(.*\)\]/\1/p')"
+          echo "labwc.bin RUNPATH: $rpath"
+          case "$rpath" in
+            *'$ORIGIN/../lib'*) ;;
+            *) echo 'labwc.bin RUNPATH 未使用 $ORIGIN/../lib' >&2; exit 1 ;;
+          esac
+          case "$rpath" in
+            */usr/lib*) echo 'labwc.bin RUNPATH 含绝对路径' >&2; exit 1 ;;
+          esac
+          echo '可移植前缀校验通过（可迁移运行 + Debian 13 loader + $ORIGIN RUNPATH）'
+
+      - name: 生成发布清单与校验和
+        id: manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/portable-out"
+          rel="$RUNNER_TEMP/portable-release"
+          rm -rf "$rel"
+          mkdir -p "$rel"
+          asset="${{ steps.package.outputs.asset }}"
+          cp "$out/$asset" "$rel/"
+          sha="$(sha256sum "$rel/$asset" | awk '{print $1}')"
+          info="$RUNNER_TEMP/work/out/build-info"
+          [ -s "$info" ] || { echo '缺少 build-info' >&2; exit 1; }
+          get_info() { sed -n "s/^$1=//p" "$info" | head -n 1; }
+          {
+            echo 'format=1'
+            echo "release_tag=$PORTABLE_TAG"
+            echo "revision=run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            echo "generated_at=$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+            echo "source_repository=${ANLAND_REPO_INPUT:-https://github.com/KDJCPM/anland.git}"
+            echo "source_ref=${ANLAND_REF_INPUT:-legacy}"
+            echo "source_commit=${{ steps.resolve.outputs.anland_commit }}"
+            echo "mesa_repository=${MESA_REPO_INPUT:-https://github.com/lfdevs/mesa-for-android-container.git}"
+            echo "mesa_ref=${MESA_REF_INPUT:-mesa-27.0.0-devel-20261129-r1}"
+            echo "mesa_commit=${{ steps.resolve.outputs.mesa_commit }}"
+            echo "version=$PORTABLE_VERSION"
+            echo "labwc_version=$(get_info labwc_version)"
+            echo "wlroots_version=$(get_info wlroots_version)"
+            echo "mesa_version=$(get_info mesa_version)"
+            echo "xwayland_version=$(get_info xwayland_version)"
+            echo "glibc_version=$(get_info glibc_version)"
+            echo "loader=$(get_info loader)"
+            echo 'arch=arm64'
+            echo 'libc=glibc'
+            echo 'renderer=egl-gles2'
+            echo 'vulkan=freedreno-kgsl'
+            echo 'features=wayland,xwayland,vulkan,gles2,pipewire,va,llvmpipe'
+            echo 'prefix=labwc-portable'
+            echo "asset=$asset"
+            echo "asset_sha256=$sha"
+          } > "$rel/labwc-portable-manifest"
+          (cd "$rel" && sha256sum "$asset" labwc-portable-manifest > SHA256SUMS)
+          cat "$rel/labwc-portable-manifest"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+
+      - name: 上传构建归档
+        uses: actions/upload-artifact@v6
+        with:
+          name: labwc-portable-arm64
+          path: ${{ runner.temp }}/portable-release/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: 发布 labwc-portable Release
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rel="$RUNNER_TEMP/portable-release"
+          tag="$PORTABLE_TAG"
+          repo="$GITHUB_REPOSITORY"
+          asset="${{ steps.manifest.outputs.asset }}"
+          commit="${{ steps.resolve.outputs.anland_commit }}"
+          mesa_commit="${{ steps.resolve.outputs.mesa_commit }}"
+          cat > "$rel/.notes.md" <<EOF
+          # labwc 可移植 Glibc 前缀包（ARM64 / Debian 13）
+
+          保留 labwc 全部功能的可移植 Debian 13 (glibc) 前缀：kgsl/Turnip GPU、
+          Vulkan、Xwayland、PipeWire 音频/相机、XKB、GLES2 以及完整依赖链。
+          在工作流中创建 Debian 13 chroot，从源码编译 labwc 0.8.3、wlroots 0.18.2、
+          Anland 后端、patched Xwayland 与 Mesa（mesa-for-android-container）。
+
+          - 版本：\`$PORTABLE_VERSION\`
+          - Anland 来源：\`${ANLAND_REPO_INPUT:-https://github.com/KDJCPM/anland.git}\` @ \`$commit\`
+          - Mesa 来源：\`${MESA_REPO_INPUT:-https://github.com/lfdevs/mesa-for-android-container.git}\` @ \`$mesa_commit\`
+          - 资产：\`$asset\`（解压得到 \`labwc-portable/\`）
+          - 布局：\`bin -> usr/bin\`、\`lib -> usr/lib\`、\`usr/{bin,lib,share,local}\`；
+            动态链接器为 Debian 13 的 \`ld-linux-aarch64.so.1\`，ELF 使用
+            \`\$ORIGIN\` RUNPATH，\`anland-env\` 以 \`PREFIX\` 为根路径。
+
+          ## 使用
+
+          ### 作为 chroot rootfs（推荐）
+
+          \`\`\`bash
+          tar -xzf $asset
+          sudo mount --bind /dev  labwc-portable/dev
+          sudo mount -t proc proc labwc-portable/proc
+          sudo mount --bind /sys  labwc-portable/sys
+          sudo chroot labwc-portable /bin/startlabwc-anland
+          \`\`\`
+
+          chroot 内 \`\$PREFIX\` 为 \`/\`；Anland 显示守护程序 socket 默认为
+          \`/run/display.sock\`，kgsl 渲染节点为 \`/dev/dri/renderD128\`（可 bind-mount
+          或通过 \`ANLAND_SOCKET\`/\`ANLAND_DRM_DEVICE\` 覆盖）。
+
+          ### 可迁移目录（不 chroot）
+
+          \`\`\`bash
+          tar -xzf $asset
+          export ANLAND_SOCKET=/path/to/display_daemon.sock
+          export ANLAND_DRM_DEVICE=/dev/dri/renderD128
+          ./labwc-portable/bin/startlabwc-anland
+          \`\`\`
+
+          启动器按自身路径计算 \`\$PREFIX\`，显式调用随包携带的 Debian 13 动态链接器，
+          并把 XKB、Vulkan、EGL、DRI、PipeWire、fontconfig 指向包内路径；
+          \`XDG_RUNTIME_DIR\` 默认使用 \`\$PREFIX/Wayland\`（只读前缀可自行覆盖）。
+
+          原 Anland 软件包工作流继续发布各发行版 \`.deb\`，\`static\` 工作流继续发布
+          完全静态可执行文件；本 Release 只发布可移植 Glibc 前缀 tar 包。
+          \`labwc-portable-manifest\` 记录来源提交、Mesa 提交、组件版本与 SHA-256；
+          \`SHA256SUMS\` 校验资产与清单。构建成功不代表已完成设备图形会话测试。
+          EOF
+          if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+            gh release upload "$tag" "$rel/$asset" "$rel/labwc-portable-manifest" "$rel/SHA256SUMS" --repo "$repo" --clobber
+            gh release edit "$tag" --repo "$repo" --title "labwc 可移植 Glibc 前缀包（ARM64 / Debian 13）" --notes-file "$rel/.notes.md" --draft=false --latest=false
+          else
+            if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+              git tag "$tag" "$GITHUB_SHA"
+              git push origin "refs/tags/$tag"
+            fi
+            gh release create "$tag" "$rel/$asset" "$rel/labwc-portable-manifest" "$rel/SHA256SUMS" \
+              --repo "$repo" --title "labwc 可移植 Glibc 前缀包（ARM64 / Debian 13）" --notes-file "$rel/.notes.md" --latest=false --target "$GITHUB_SHA"
+          fi
+          echo "已发布 $GITHUB_SERVER_URL/$repo/releases/tag/$tag"
+
+      - name: 清理 chroot 与临时目录
+        if: always()
+        shell: bash
+        run: |
+          root="${{ steps.chroot.outputs.root }}"
+          if [ -n "$root" ]; then
+            sudo umount -R "$root" 2>/dev/null || true
+            sudo rm -rf "$root" 2>/dev/null || true
+          fi
+          rm -rf "$RUNNER_TEMP/anland-src" "$RUNNER_TEMP/mesa-src" \
+            "$RUNNER_TEMP/work" "$RUNNER_TEMP/portable-extract" \
+            "$RUNNER_TEMP/portable-xdg" "$RUNNER_TEMP/portable-out" \
+            "$RUNNER_TEMP/portable-release" "$RUNNER_TEMP/dak" \
+            "$RUNNER_TEMP/debian-archive-keyring.deb" 2>/dev/null || true
+          sudo umount -R "$GITHUB_WORKSPACE/.portable-prefix" 2>/dev/null || true
+          sudo rm -rf "$GITHUB_WORKSPACE/.portable-prefix" 2>/dev/null || true
