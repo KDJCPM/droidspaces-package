@@ -289,7 +289,15 @@ jobs:
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/portable-xdg"
           rm -rf "$XDG_RUNTIME_DIR"
           mkdir -p "$XDG_RUNTIME_DIR"
-          "$prefix/bin/labwc" --version
+          "$prefix/bin/labwc" --version > "$RUNNER_TEMP/portable-labwc.out" \
+            2> "$RUNNER_TEMP/portable-labwc.err"
+          cat "$RUNNER_TEMP/portable-labwc.out"
+          if grep -qE "Segmentation fault|error while loading|cannot open shared object|not found" \
+            "$RUNNER_TEMP/portable-labwc.err"; then
+            cat "$RUNNER_TEMP/portable-labwc.err" >&2
+            echo 'labwc --version 在可迁移模式下出现加载/段错误' >&2
+            exit 1
+          fi
           "$prefix/bin/labwc" --help >/dev/null
           xwl_version="$("$prefix/bin/Xwayland" -version 2>&1 || true)"
           printf '%s\n' "$xwl_version" | head -n 2
