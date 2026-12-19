@@ -265,6 +265,10 @@ jobs:
           for path in \
             usr/bin/labwc usr/bin/labwc.bin usr/bin/anland-env \
             usr/bin/startlabwc-anland usr/bin/Xwayland \
+            usr/libexec/labwc-portable/Xwayland \
+            usr/libexec/labwc-portable/foot \
+            usr/libexec/labwc-portable/pipewire \
+            usr/libexec/labwc-portable/wireplumber \
             usr/lib/ld-linux-aarch64.so.1 \
             usr/lib/libwlroots-0.18.so usr/lib/libdisplay_producer.so \
             usr/lib/libvulkan_freedreno.so usr/lib/libEGL.so.1 \
@@ -293,6 +297,26 @@ jobs:
           "$prefix/bin/wireplumber" --version
           "$prefix/bin/dbus-daemon" --version
 
+          # PipeWire derives its default config name from argv[0]; verify the
+          # wrapper keeps the real basename and loads pipewire.conf.
+          pw_xdg="$RUNNER_TEMP/portable-pw"
+          rm -rf "$pw_xdg"
+          mkdir -p "$pw_xdg"
+          chmod 700 "$pw_xdg"
+          timeout 3 env XDG_RUNTIME_DIR="$pw_xdg" "$prefix/bin/pipewire" \
+            > "$RUNNER_TEMP/portable-pw.log" 2>&1 &
+          pw_job=$!
+          sleep 2
+          if grep -qE "can't load config|failed to create context|No such file" \
+            "$RUNNER_TEMP/portable-pw.log"; then
+            cat "$RUNNER_TEMP/portable-pw.log" >&2
+            kill "$pw_job" 2>/dev/null || true
+            wait "$pw_job" 2>/dev/null || true
+            echo 'PipeWire 无法加载包内配置（argv[0]/配置路径回归）' >&2
+            exit 1
+          fi
+          wait "$pw_job" 2>/dev/null || true
+
           env -i PATH=/usr/bin:/bin HOME=/tmp XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
             "$prefix/bin/anland-env" /usr/bin/env > "$RUNNER_TEMP/portable-env.out"
           grep -Fqx "PREFIX=$prefix" "$RUNNER_TEMP/portable-env.out"
@@ -303,23 +327,26 @@ jobs:
 
           # $ORIGIN RUNPATHs: the bundled loader must resolve every library from
           # the relocated prefix, without the host's ld.so cache.
-          for bin in labwc.bin Xwayland.anland-real foot.anland-real \
-            fuzzel.anland-real pipewire.anland-real wireplumber.anland-real; do
-            [ -e "$prefix/usr/bin/$bin" ] || continue
+          for target in "$prefix/usr/bin/labwc.bin" \
+            "$prefix/usr/libexec/labwc-portable/Xwayland" \
+            "$prefix/usr/libexec/labwc-portable/foot" \
+            "$prefix/usr/libexec/labwc-portable/pipewire" \
+            "$prefix/usr/libexec/labwc-portable/wireplumber"; do
+            [ -e "$target" ] || continue
             listing="$("$prefix/lib/ld-linux-aarch64.so.1" --inhibit-cache --list \
-              "$prefix/usr/bin/$bin" 2>&1 || true)"
+              "$target" 2>&1 || true)"
             if printf '%s\n' "$listing" | grep -q 'not found'; then
               printf '%s\n' "$listing" >&2
-              echo "可迁移运行缺少依赖：$bin" >&2
+              echo "可迁移运行缺少依赖：$target" >&2
               exit 1
             fi
             printf '%s\n' "$listing" | grep -qF -- "$prefix/" || {
-              echo "$bin 未通过 \$ORIGIN 从 $prefix 解析依赖" >&2
+              echo "$target 未通过 \$ORIGIN 从 $prefix 解析依赖" >&2
               printf '%s\n' "$listing" >&2
               exit 1
             }
             if printf '%s\n' "$listing" | grep -qE '=> /(usr/)?lib/'; then
-              echo "$bin 解析到了宿主 /usr/lib 或 /lib 的库" >&2
+              echo "$target 解析到了宿主 /usr/lib 或 /lib 的库" >&2
               printf '%s\n' "$listing" >&2
               exit 1
             fi
