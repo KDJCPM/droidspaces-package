@@ -385,7 +385,7 @@ jobs:
             cleanup_mounts
             for n in pipewire wireplumber pipewire-pulse dbus-daemon; do
               for pid in $(pgrep -x "$n" 2>/dev/null || true); do
-                [ "$(readlink "/proc/$pid/root" 2>/dev/null || true)" = "$rootfs" ] && sudo kill "$pid" 2>/dev/null || true
+                [ "$(sudo readlink "/proc/$pid/root" 2>/dev/null || true)" = "$rootfs" ] && sudo kill "$pid" 2>/dev/null || true
               done
             done
           }
@@ -433,11 +433,17 @@ jobs:
           for n in pipewire wireplumber pipewire-pulse dbus-daemon; do
             found=0
             for pid in $(pgrep -x "$n" 2>/dev/null || true); do
-              [ "$(readlink "/proc/$pid/root" 2>/dev/null || true)" = "$rootfs" ] && found=1
+              [ "$(sudo readlink "/proc/$pid/root" 2>/dev/null || true)" = "$rootfs" ] && found=1
             done
             if [ "$found" -ne 1 ]; then
               cat "$RUNNER_TEMP/slim-run.out" "$RUNNER_TEMP/slim-run.err" >&2 || true
-              for f in "$xdg"/anland-*.log; do [ -f "$f" ] && { echo "--- $f"; cat "$f"; } >&2; done
+              sudo stat -c 'xdg: uid=%u gid=%g mode=%a' "$xdg" >&2 || true
+              sudo ls -la "$xdg" >&2 || true
+              for f in $(sudo ls "$xdg"/anland-*.log 2>/dev/null || true); do
+                echo "--- $f" >&2
+                sudo cat "$f" >&2 || true
+              done
+              sudo ps -eo pid,user,comm,args | grep -E 'pipewire|wireplumber|dbus-daemon' >&2 || true
               echo "服务未运行：$n" >&2
               kill "$launcher_pid" 2>/dev/null || true
               wait "$launcher_pid" 2>/dev/null || true
@@ -445,9 +451,9 @@ jobs:
               exit 1
             fi
           done
-          for f in "$xdg"/anland-*.log; do
-            if grep -qE 'resource does not exist|api\.lua|Failed to connect to PipeWire|can.t load config' "$f"; then
-              cat "$f" >&2
+          for f in $(sudo ls "$xdg"/anland-*.log 2>/dev/null || true); do
+            if sudo grep -qE 'resource does not exist|api\.lua|Failed to connect to PipeWire|can.t load config' "$f"; then
+              sudo cat "$f" >&2
               echo "服务日志异常：$f" >&2
               kill "$launcher_pid" 2>/dev/null || true
               wait "$launcher_pid" 2>/dev/null || true
@@ -658,7 +664,7 @@ jobs:
           done
           for n in pipewire wireplumber pipewire-pulse dbus-daemon; do
             for pid in $(pgrep -x "$n" 2>/dev/null || true); do
-              root="$(readlink "/proc/$pid/root" 2>/dev/null || true)"
+              root="$(sudo readlink "/proc/$pid/root" 2>/dev/null || true)"
               case "$root" in "$RUNNER_TEMP"/slim-verify/*) sudo kill "$pid" 2>/dev/null || true ;; esac
             done
           done
