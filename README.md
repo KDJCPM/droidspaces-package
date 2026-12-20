@@ -63,7 +63,7 @@ sudo bash install-tui.sh --source github
   cd labwc-slim
   ./start-labwc-rootfs.sh
   ```
-  该 rootfs 基于 Docker 官方 `debian:13-slim`，不含 bash/coreutils/apt/dpkg，使用 busybox 提供 `ls`/`mkdir`/`ps`/`sh` 等；`rootfs/startlabwc-anland` 将 `XDG_RUNTIME_DIR` 固定为 `/xdg_dir`（宿主 `XDG_RUNTIME_DIR` 的绑定），并尽力启动 D-Bus/PipeWire/WirePlumber/`pipewire-pulse`。详见 `producers/labwc/Slim/README.md`。
+  该 rootfs 基于 Docker 官方 `debian:13-slim`，不含 bash/coreutils/apt/dpkg，使用 busybox 提供 `ls`/`mkdir`/`ps`/`sh` 等；按最小化需求还移除了 `foot`/`footclient`/`fuzzel`、D-Bus 客户端工具、`pw-*`/`spa-*` CLI、xkb 辅助工具、`fc-*` 查询工具、`clear`/`tput`/`tzselect`/`zdump`/`update-mime-database` 等，保留 SPA `.so` 插件、`dbus-daemon`、`fc-cache`，并在构建时执行 `fc-cache -fv`。`rootfs/startlabwc-anland` 将 `XDG_RUNTIME_DIR` 固定为 `/xdg_dir`（宿主 `XDG_RUNTIME_DIR` 的绑定），并尽力启动 D-Bus/PipeWire/WirePlumber/`pipewire-pulse`。rootfs 不含终端模拟器/启动器，需要时请自行加入。详见 `producers/labwc/Slim/README.md`。
 - **Anland labwc（可移植 Glibc 前缀包）**：在 `labwc-portable` Release 下载 `labwc-portable-<版本>-arm64.tar.gz`。作为 chroot rootfs 使用：
   ```bash
   tar -xzf labwc-portable-0.8.3+anland5-arm64.tar.gz

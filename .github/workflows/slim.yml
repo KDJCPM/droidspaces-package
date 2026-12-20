@@ -8,6 +8,8 @@ run-name: labwc Docker Debian Slim 最小 rootfs ${{ github.run_number }}
 #   Latest Release（debian_trixie_arm64 资产）；
 # - 安装 labwc、音视频（PipeWire/WirePlumber/libcamera）、Xwayland、Mesa 依赖
 #   与 busybox 后，卸载 bash/coreutils/apt/dpkg 等，busybox --install -s /usr/bin；
+#   再删除 foot/fuzzel、dbus/pw/spa/xkb/fc 查询等 CLI，保留 SPA .so 插件，
+#   并在构建结束执行 fc-cache -fv；
 # - 导出 rootfs 并附带外部 chroot 启动脚本（/xdg_dir、/run/display.sock、
 #   /dev/dri、/proc、/sys 等绑定）。
 on:
@@ -289,8 +291,8 @@ jobs:
           for path in \
             usr/bin/busybox usr/bin/sh usr/bin/ls usr/bin/mkdir usr/bin/ps usr/bin/cat \
             usr/bin/labwc usr/bin/anland-env usr/bin/startlabwc-anland \
-            usr/bin/Xwayland usr/bin/foot usr/bin/fuzzel usr/bin/pipewire \
-            usr/bin/wireplumber usr/bin/pipewire-pulse usr/bin/dbus-daemon \
+            usr/bin/Xwayland usr/bin/pipewire usr/bin/wireplumber \
+            usr/bin/pipewire-pulse usr/bin/dbus-daemon usr/bin/fc-cache \
             usr/lib/labwc/bin/labwc usr/lib/labwc/lib/libwlroots-0.18.so \
             usr/lib/labwc/lib/libdisplay_producer.so \
             usr/lib/aarch64-linux-gnu/libvulkan_freedreno.so \
@@ -316,7 +318,22 @@ jobs:
           for gone in .dockerenv dev/console; do
             [ ! -e "$rootfs/$gone" ] || { echo "应已清理 $gone" >&2; exit 1; }
           done
-          echo "busybox applets + stripped binaries: OK"
+          for gone in clear tabs tic toe tput tset tzselect foot footclient fuzzel \
+            dbus-launch dbus-run-session dbus-monitor dbus-send dbus-update-activation-environment \
+            pw-dot pw-dump pw-mon pw-profiler pw-top pw-reserve pw-container pw-loopback pw-mididump \
+            pw-cat pw-config pw-metadata spa-acp-tool spa-inspect spa-json-dump spa-monitor spa-resample \
+            xkbbell xkbevd xkbprint xkbvleds xkbwatch update-mime-database zdump \
+            fc-cat fc-conflist fc-list fc-pattern fc-query fc-scan fc-validate; do
+            [ ! -e "$rootfs/usr/bin/$gone" ] || { echo "不应存在 /usr/bin/$gone" >&2; exit 1; }
+          done
+          for keep in fc-cache fc-match dbus-daemon pipewire pipewire-pulse wireplumber; do
+            [ -x "$rootfs/usr/bin/$keep" ] || { echo "缺少 /usr/bin/$keep" >&2; exit 1; }
+          done
+          spa_so="$(sudo find "$rootfs/usr/lib/aarch64-linux-gnu/spa-0.2" -name '*.so' 2>/dev/null | head -n 1)"
+          [ -n "$spa_so" ] || { echo 'SPA .so 插件缺失' >&2; exit 1; }
+          cache_file="$(sudo find "$rootfs/var/cache/fontconfig" -type f 2>/dev/null | head -n 1)"
+          [ -n "$cache_file" ] || { echo 'fc-cache 未生成字体缓存' >&2; exit 1; }
+          echo "busybox applets + stripped binaries + fc-cache: OK"
 
           cleanup_mounts() {
             for t in "$rootfs/dev" "$rootfs/proc" "$rootfs/sys"; do
@@ -351,8 +368,8 @@ jobs:
           sudo chroot "$rootfs" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin XDG_RUNTIME_DIR=/xdg_dir \
             /bin/Xwayland -version > "$RUNNER_TEMP/slim-cmd.out" 2>&1 || true
           head -n 2 "$RUNNER_TEMP/slim-cmd.out" || true
-          for cmd in "/bin/foot --version" "/bin/fuzzel --version" "/bin/pipewire --version" \
-            "/bin/pipewire-pulse --version" "/bin/wireplumber --version" "/bin/dbus-daemon --version"; do
+          for cmd in "/bin/pipewire --version" "/bin/pipewire-pulse --version" \
+            "/bin/wireplumber --version" "/bin/dbus-daemon --version" "/bin/fc-cache --version"; do
             set -- $cmd
             sudo chroot "$rootfs" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin "$@" \
               > "$RUNNER_TEMP/slim-cmd.out" 2>&1 || true
@@ -383,7 +400,6 @@ jobs:
           }
           check_loader /usr/lib/labwc/bin/labwc /usr/lib/labwc/lib
           check_loader /usr/bin/Xwayland
-          check_loader /usr/bin/foot
           check_loader /usr/bin/pipewire
           check_loader /usr/bin/pipewire-pulse
           check_loader /usr/bin/wireplumber
@@ -595,7 +611,12 @@ jobs:
           - 其余依赖（PipeWire/WirePlumber/libcamera/Xwayland 依赖/字体/XKB 等）由
             Debian 13 apt 安装；
           - 安装 busybox 后卸载 bash、coreutils、procps、apt、dpkg、systemd 等，
-            最后在容器内执行 \`busybox --install -s /usr/bin\`。
+            最后在容器内执行 \`busybox --install -s /usr/bin\`；构建结束执行
+            \`fc-cache -fv\` 预生成字体缓存。
+          - 额外按最小化需求删除 \`foot\`/\`footclient\`/\`fuzzel\`、D-Bus 客户端工具、
+            \`pw-*\`/\`spa-*\` CLI、xkb 辅助工具、\`fc-*\` 查询工具、\`clear\`/\`tput\`/
+            \`tzselect\`/\`zdump\`/\`update-mime-database\` 等；保留 SPA \`.so\` 插件、
+            \`dbus-daemon\` 与 \`fc-cache\`。rootfs 不含终端模拟器/启动器。
 
           - 版本：\`${{ steps.resolve.outputs.labwc_version }}\`
           - 资产：\`$asset\`（解压得到 \`labwc-slim/rootfs\` 与 \`labwc-slim/start-labwc-rootfs.sh\`）
