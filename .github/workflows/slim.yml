@@ -671,3 +671,4 @@ jobs:
             "$RUNNER_TEMP/slim-run.out" "$RUNNER_TEMP/slim-run.err" \
             "$RUNNER_TEMP/slim-cmd.out" "$RUNNER_TEMP/slim-busybox.out" \
             "$RUNNER_TEMP/slim-labwc.real" 2>/dev/null || true
+          sudo rm -rf "$RUNNER_TEMP/slim-xdg" 2>/dev/null || true
