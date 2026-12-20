@@ -322,12 +322,12 @@ jobs:
           mount_verify
 
           echo "=== chroot commands"
-          chroot "$rootfs" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/busybox \
+          sudo chroot "$rootfs" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin /usr/bin/busybox \
             > "$RUNNER_TEMP/slim-busybox.out" 2>&1 || true
           head -n 1 "$RUNNER_TEMP/slim-busybox.out" || true
-          chroot "$rootfs" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin /bin/sh -c \
+          sudo chroot "$rootfs" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin /bin/sh -c \
             'ls /usr/bin >/dev/null && mkdir -p /tmp/busybox-check && ps >/dev/null && echo busybox-userland-ok'
-          chroot "$rootfs" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin XDG_RUNTIME_DIR=/xdg_dir \
+          sudo chroot "$rootfs" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin XDG_RUNTIME_DIR=/xdg_dir \
             /bin/labwc --version > "$RUNNER_TEMP/slim-labwc.out" 2> "$RUNNER_TEMP/slim-labwc.err"
           cat "$RUNNER_TEMP/slim-labwc.out"
           if grep -qE 'Segmentation fault|error while loading|cannot open shared object|not found' \
@@ -336,17 +336,17 @@ jobs:
             echo 'labwc --version 出现加载/段错误' >&2
             exit 1
           fi
-          chroot "$rootfs" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin XDG_RUNTIME_DIR=/xdg_dir \
+          sudo chroot "$rootfs" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin XDG_RUNTIME_DIR=/xdg_dir \
             /bin/Xwayland -version > "$RUNNER_TEMP/slim-cmd.out" 2>&1 || true
           head -n 2 "$RUNNER_TEMP/slim-cmd.out" || true
           for cmd in "/bin/foot --version" "/bin/fuzzel --version" "/bin/pipewire --version" \
             "/bin/pipewire-pulse --version" "/bin/wireplumber --version" "/bin/dbus-daemon --version"; do
             set -- $cmd
-            chroot "$rootfs" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin "$@" \
+            sudo chroot "$rootfs" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin "$@" \
               > "$RUNNER_TEMP/slim-cmd.out" 2>&1 || true
             head -n 2 "$RUNNER_TEMP/slim-cmd.out" || true
           done
-          env_out="$(chroot "$rootfs" /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/anland-env /usr/bin/env 2>/dev/null)"
+          env_out="$(sudo chroot "$rootfs" /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/anland-env /usr/bin/env 2>/dev/null)"
           printf '%s\n' "$env_out" | grep -Fqx 'XDG_RUNTIME_DIR=/xdg_dir'
           printf '%s\n' "$env_out" | grep -Fqx 'XKB_CONFIG_ROOT=/usr/share/X11/xkb'
           printf '%s\n' "$env_out" | grep -Fqx 'ANLAND_SOCKET=/run/display.sock'
@@ -358,10 +358,10 @@ jobs:
             local bin="$1" libpath="${2:-}"
             local listing
             if [ -n "$libpath" ]; then
-              listing="$(chroot "$rootfs" /usr/bin/env -i LD_LIBRARY_PATH="$libpath" \
+              listing="$(sudo chroot "$rootfs" /usr/bin/env -i LD_LIBRARY_PATH="$libpath" \
                 /lib/ld-linux-aarch64.so.1 --list "$bin" 2>&1 || true)"
             else
-              listing="$(chroot "$rootfs" /lib/ld-linux-aarch64.so.1 --list "$bin" 2>&1 || true)"
+              listing="$(sudo chroot "$rootfs" /lib/ld-linux-aarch64.so.1 --list "$bin" 2>&1 || true)"
             fi
             if printf '%s\n' "$listing" | grep -q 'not found'; then
               printf '%s\n' "$listing" >&2
@@ -448,11 +448,11 @@ jobs:
           cp "$verify/labwc-slim/start-labwc-rootfs.sh" "$rel/start-labwc-rootfs.sh"
           chmod 755 "$rel/start-labwc-rootfs.sh"
           sha="$(sha256sum "$rel/$asset" | awk '{print $1}')"
-          glibc_loader="$(chroot "$rootfs" /lib/ld-linux-aarch64.so.1 --version 2>&1 || true)"
+          glibc_loader="$(sudo chroot "$rootfs" /lib/ld-linux-aarch64.so.1 --version 2>&1 || true)"
           glibc_loader="$(printf '%s\n' "$glibc_loader" | sed -n '1p')"
           glibc_version="$(printf '%s' "$glibc_loader" | sed -n 's/.*Debian GLIBC \([^)]*\).*/\1/p')"
           [ -n "$glibc_version" ] || glibc_version="$(printf '%s' "$glibc_loader" | sed -n 's/.*release version \([^ ]*\).*/\1/p')"
-          busybox_version="$(chroot "$rootfs" /usr/bin/busybox 2>&1 || true)"
+          busybox_version="$(sudo chroot "$rootfs" /usr/bin/busybox 2>&1 || true)"
           busybox_version="$(printf '%s\n' "$busybox_version" | sed -n '1p')"
           rootfs_bytes="$(du -sb "$rootfs" | awk '{print $1}')"
           asset_bytes="$(stat -c %s "$rel/$asset")"
