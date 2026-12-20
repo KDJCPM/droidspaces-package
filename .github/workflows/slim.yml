@@ -282,7 +282,7 @@ jobs:
           echo "=== layout"
           for path in \
             usr/bin/busybox usr/bin/sh usr/bin/ls usr/bin/mkdir usr/bin/ps usr/bin/cat \
-            usr/bin/labwc usr/bin/labwc.bin usr/bin/anland-env usr/bin/startlabwc-anland \
+            usr/bin/labwc usr/bin/anland-env usr/bin/startlabwc-anland \
             usr/bin/Xwayland usr/bin/foot usr/bin/fuzzel usr/bin/pipewire \
             usr/bin/wireplumber usr/bin/pipewire-pulse usr/bin/dbus-daemon \
             usr/lib/labwc/bin/labwc usr/lib/labwc/lib/libwlroots-0.18.so \
