@@ -252,10 +252,12 @@ jobs:
             -czf "$out/$asset" labwc-slim
           sudo chown "$(id -u):$(id -g)" "$out/$asset"
           sha="$(sha256sum "$out/$asset" | awk '{print $1}')"
+          rootfs_bytes="$(du -sb "$stage/labwc-slim/rootfs" | awk '{print $1}')"
           {
             echo "asset=$asset"
             echo "sha=$sha"
             echo "out=$out"
+            echo "rootfs_bytes=$rootfs_bytes"
           } >> "$GITHUB_OUTPUT"
           ls -lh "$out/$asset"
           du -sh "$stage/labwc-slim/rootfs"
@@ -394,38 +396,78 @@ jobs:
           cleanup_all
           xdg="$RUNNER_TEMP/slim-xdg"
           rm -rf "$xdg"; mkdir -p "$xdg"
-          XDG_RUNTIME_DIR="$xdg" "$script" --version > "$RUNNER_TEMP/slim-run.out" \
-            2> "$RUNNER_TEMP/slim-run.err" || {
-            cat "$RUNNER_TEMP/slim-run.out" "$RUNNER_TEMP/slim-run.err" >&2
-            echo '外部启动脚本失败' >&2
-            exit 1
-          }
-          cat "$RUNNER_TEMP/slim-run.out"
-          grep -q 'labwc 0.8.3' "$RUNNER_TEMP/slim-run.out" || {
-            cat "$RUNNER_TEMP/slim-run.err" >&2
-            echo '外部启动脚本未输出 labwc 版本' >&2
-            exit 1
-          }
-          sleep 2
-          if [ -n "$(findmnt -A -rno TARGET | awk -v root="$rootfs" 'index($0, root "/") == 1 || $0 == root' || true)" ]; then
-            echo '外部启动脚本退出后仍有挂载未清理' >&2
-            findmnt -A -rno TARGET | grep -F "$rootfs" >&2 || true
+
+          # Test the real mount/launch path while keeping the labwc process alive
+          # long enough to inspect the background services.  A temporary shell
+          # stub replaces the labwc binary in this disposable verify copy only;
+          # the release tarball was already packed and is untouched.
+          cp "$rootfs/usr/lib/labwc/bin/labwc" "$RUNNER_TEMP/slim-labwc.real"
+          cat > "$rootfs/usr/lib/labwc/bin/labwc" <<'STUB'
+          #!/bin/sh
+          echo "labwc-test-stub-start"
+          sleep 8
+          echo "labwc-test-stub-exit"
+          STUB
+          chmod 755 "$rootfs/usr/lib/labwc/bin/labwc"
+
+          XDG_RUNTIME_DIR="$xdg" "$script" > "$RUNNER_TEMP/slim-run.out" \
+            2> "$RUNNER_TEMP/slim-run.err" &
+          launcher_pid=$!
+          started=0
+          for _ in $(seq 1 80); do
+            if grep -q 'labwc-test-stub-start' "$RUNNER_TEMP/slim-run.out" 2>/dev/null; then
+              started=1
+              break
+            fi
+            sleep 0.25
+          done
+          if [ "$started" -ne 1 ]; then
+            cat "$RUNNER_TEMP/slim-run.out" "$RUNNER_TEMP/slim-run.err" >&2 || true
+            echo '外部启动脚本未启动 labwc（stub）' >&2
+            kill "$launcher_pid" 2>/dev/null || true
+            wait "$launcher_pid" 2>/dev/null || true
+            cleanup_all
             exit 1
           fi
+          sleep 2
           for n in pipewire wireplumber pipewire-pulse dbus-daemon; do
             found=0
             for pid in $(pgrep -x "$n" 2>/dev/null || true); do
               [ "$(readlink "/proc/$pid/root" 2>/dev/null || true)" = "$rootfs" ] && found=1
             done
-            [ "$found" -eq 1 ] || { echo "服务未运行：$n" >&2; exit 1; }
+            if [ "$found" -ne 1 ]; then
+              cat "$RUNNER_TEMP/slim-run.out" "$RUNNER_TEMP/slim-run.err" >&2 || true
+              for f in "$xdg"/anland-*.log; do [ -f "$f" ] && { echo "--- $f"; cat "$f"; } >&2; done
+              echo "服务未运行：$n" >&2
+              kill "$launcher_pid" 2>/dev/null || true
+              wait "$launcher_pid" 2>/dev/null || true
+              cleanup_all
+              exit 1
+            fi
           done
           for f in "$xdg"/anland-*.log; do
             if grep -qE 'resource does not exist|api\.lua|Failed to connect to PipeWire|can.t load config' "$f"; then
               cat "$f" >&2
               echo "服务日志异常：$f" >&2
+              kill "$launcher_pid" 2>/dev/null || true
+              wait "$launcher_pid" 2>/dev/null || true
+              cleanup_all
               exit 1
             fi
           done
+          if ! wait "$launcher_pid"; then
+            cat "$RUNNER_TEMP/slim-run.out" "$RUNNER_TEMP/slim-run.err" >&2 || true
+            echo '外部启动脚本以非零状态退出' >&2
+            cleanup_all
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/slim-run.out"
+          if [ -n "$(findmnt -A -rno TARGET | awk -v root="$rootfs" 'index($0, root "/") == 1 || $0 == root' || true)" ]; then
+            echo '外部启动脚本退出后仍有挂载未清理' >&2
+            findmnt -A -rno TARGET | grep -F "$rootfs" >&2 || true
+            cleanup_all
+            exit 1
+          fi
           echo 'external launcher + services: OK'
           cleanup_all
           [ "$created_sock" -eq 1 ] && sudo rm -f /run/display.sock
@@ -454,7 +496,7 @@ jobs:
           [ -n "$glibc_version" ] || glibc_version="$(printf '%s' "$glibc_loader" | sed -n 's/.*release version \([^ ]*\).*/\1/p')"
           busybox_version="$(sudo chroot "$rootfs" /usr/bin/busybox 2>&1 || true)"
           busybox_version="$(printf '%s\n' "$busybox_version" | sed -n '1p')"
-          rootfs_bytes="$(du -sb "$rootfs" | awk '{print $1}')"
+          rootfs_bytes="${{ steps.package.outputs.rootfs_bytes }}"
           asset_bytes="$(stat -c %s "$rel/$asset")"
           {
             echo 'format=1'
@@ -627,4 +669,5 @@ jobs:
             "$RUNNER_TEMP/mesa.tar.gz" "$RUNNER_TEMP/rootfs.tar" \
             "$RUNNER_TEMP/slim-labwc.out" "$RUNNER_TEMP/slim-labwc.err" \
             "$RUNNER_TEMP/slim-run.out" "$RUNNER_TEMP/slim-run.err" \
-            "$RUNNER_TEMP/slim-cmd.out" "$RUNNER_TEMP/slim-busybox.out" 2>/dev/null || true
+            "$RUNNER_TEMP/slim-cmd.out" "$RUNNER_TEMP/slim-busybox.out" \
+            "$RUNNER_TEMP/slim-labwc.real" 2>/dev/null || true
