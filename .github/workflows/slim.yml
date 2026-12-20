@@ -301,7 +301,7 @@ jobs:
             target="$(readlink "$rootfs/usr/bin/$applet")"
             case "$target" in busybox|/usr/bin/busybox|/bin/busybox) ;; *) echo "/usr/bin/$applet -> $target" >&2; exit 1;; esac
           done
-          for gone in bash apt apt-get dpkg dpkg-query; do
+          for gone in bash apt apt-get dpkg dpkg-query dpkg-deb; do
             [ ! -e "$rootfs/usr/bin/$gone" ] || { echo "应已卸载 /usr/bin/$gone" >&2; exit 1; }
           done
           echo "busybox applets + stripped binaries: OK"
