@@ -239,6 +239,10 @@ jobs:
           rm -rf "$stage"
           mkdir -p "$stage/labwc-slim/rootfs"
           sudo tar -xf "$RUNNER_TEMP/rootfs.tar" -C "$stage/labwc-slim/rootfs"
+          # Docker export re-adds these container markers even when the image
+          # build removed them; keep the published rootfs clean.
+          sudo rm -f "$stage/labwc-slim/rootfs/.dockerenv" \
+            "$stage/labwc-slim/rootfs/dev/console"
           sudo cp "$RUNNER_TEMP/slim-context/start-labwc-rootfs.sh" \
             "$stage/labwc-slim/start-labwc-rootfs.sh"
           sudo chmod 755 "$stage/labwc-slim/start-labwc-rootfs.sh"
@@ -303,8 +307,14 @@ jobs:
             target="$(readlink "$rootfs/usr/bin/$applet")"
             case "$target" in busybox|/usr/bin/busybox|/bin/busybox) ;; *) echo "/usr/bin/$applet -> $target" >&2; exit 1;; esac
           done
-          for gone in bash apt apt-get dpkg dpkg-query dpkg-deb; do
+          for gone in bash apt apt-get dpkg dpkg-query dpkg-deb dash deb-systemd-helper ldd sqv; do
             [ ! -e "$rootfs/usr/bin/$gone" ] || { echo "应已卸载 /usr/bin/$gone" >&2; exit 1; }
+          done
+          for gone in service update-rc.d faillock unix_chkpwd; do
+            [ ! -e "$rootfs/usr/sbin/$gone" ] || { echo "应已卸载 /usr/sbin/$gone" >&2; exit 1; }
+          done
+          for gone in .dockerenv dev/console; do
+            [ ! -e "$rootfs/$gone" ] || { echo "应已清理 $gone" >&2; exit 1; }
           done
           echo "busybox applets + stripped binaries: OK"
 
