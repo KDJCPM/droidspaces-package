@@ -148,12 +148,13 @@ jobs:
           mkdir -p "$out/out"
           chmod 0777 "$out/out"
           set +e
+          export ANLAND_COMMIT
           docker run --rm --privileged --platform linux/arm64 \
             -v "$src:/anland:ro" \
             -v "$out/out:/out" \
             -e ANLAND_COMMIT -e ANLAND_WITH_DEPS=1 -e JOBS=4 \
             termux/termux-docker:aarch64 \
-            bash -c 'set -euo pipefail; ARTIFACTS_DIR=/out WORKDIR="$HOME/lws-build" bash /anland/producers/lws/Termux/build.sh'
+            bash -c 'set -euo pipefail; export ANLAND_WITH_DEPS=1 JOBS=4 ANLAND_COMMIT="'"$ANLAND_COMMIT"'"; ARTIFACTS_DIR=/out WORKDIR="$HOME/lws-build" bash /anland/producers/lws/Termux/build.sh'
           rc=$?
           set -e
           if [ "$rc" -ne 0 ]; then
