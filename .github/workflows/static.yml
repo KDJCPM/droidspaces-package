@@ -232,7 +232,9 @@ jobs:
           默认值：\`ANLAND_SOCKET=/run/display.sock\`、\`XDG_RUNTIME_DIR=\$HOME/Wayland\`、
           \`XKB_CONFIG_ROOT\` 优先使用同目录 \`xkb/\`。仍可通过环境变量与 labwc 常规参数覆盖。
 
-          原 Anland 软件包工作流继续发布各发行版 \`.deb\`；本 Release 只发布静态可执行文件 tar 包。
+          原 Anland 软件包工作流继续发布各发行版 \`.deb\`；本 Release 只发布纯静态（CPU）可执行文件 tar 包。
+          需要 GPU 渲染（kgsl/Turnip、EGL/GLES/Vulkan）时请使用 \`labwc-static-gpu\` Release
+          的混合静态版本；本版本不依赖 glibc/EGL/Mesa，可在无 GPU 栈或非 glibc 环境运行。
           \`labwc-static-manifest\` 记录来源提交与 SHA-256；\`SHA256SUMS\` 校验资产。
           EOF
           if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then

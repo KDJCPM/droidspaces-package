@@ -1,0 +1,406 @@
+name: static-gpu
+run-name: labwc 静态 GPU 可执行文件 ${{ github.run_number }}
+
+# labwc 混合静态/GPU 构建（ARM64）：
+# - labwc、wlroots、wayland、xkbcommon、glib、cairo、pango、pixman、harfbuzz、
+#   fontconfig、freetype、libxml2 等合成器/UI 库全部静态链接；
+# - 仅 glibc/ld-linux 与目标 GPU 栈保持动态：
+#     * labwc（默认）：libEGL.so.1、libGLESv2.so.2、libgbm.so.1（与动态版 labwc
+#       相同的 GPU 闭包，不依赖 libvulkan.so.1，可在没有 Vulkan loader 的环境启动）
+#     * labwc-vulkan：额外链接 libvulkan.so.1，可启用 wlroots Vulkan 渲染器，
+#       实际驱动为目标环境的 libvulkan_freedreno.so ICD
+# - 两个二进制都启用 gbm allocator；Anland 后端使用 kgsl DRM render node，
+#   默认走 GPU 渲染；auto 模式下 GPU 初始化失败会回退 pixman（wlroots-hybrid.patch），
+#   显式 WLR_RENDERER=gles2/vulkan 不回退，pixman 强制 CPU。
+# 纯静态（musl + pixman）版本继续由 static.yml 发布到 labwc-static Release。
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+    inputs:
+      anland_repo:
+        description: Anland 源码仓库（含 producers/labwc/StaticGpu 配方）
+        required: true
+        type: string
+        default: https://github.com/KDJCPM/anland.git
+      anland_ref:
+        description: Anland 分支、标签或提交
+        required: true
+        type: string
+        default: legacy
+      publish_release:
+        description: 发布到 labwc-static-gpu Release（手动测试时可关闭）
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  STATIC_GPU_VERSION: 0.8.3+anland6
+  STATIC_GPU_TAG: labwc-static-gpu
+  ANLAND_REPO_INPUT: ${{ inputs.anland_repo }}
+  ANLAND_REF_INPUT: ${{ inputs.anland_ref }}
+
+jobs:
+  labwc-static-gpu:
+    name: 构建 labwc 混合静态 GPU 可执行文件（ARM64）
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - name: 检出工作流脚本
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+
+      - name: 释放磁盘空间
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/local/lib/node_modules /opt/az 2>/dev/null || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 解析 Anland 源码提交并检查 StaticGpu 配方
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="${ANLAND_REPO_INPUT:-https://github.com/KDJCPM/anland.git}"
+          ref="${ANLAND_REF_INPUT:-legacy}"
+          src="$RUNNER_TEMP/anland-src"
+          rm -rf "$src"
+          git init --quiet "$src"
+          git -C "$src" remote add origin "$repo"
+          git -C "$src" fetch --quiet --depth=1 origin "$ref"
+          commit="$(git -C "$src" rev-parse FETCH_HEAD)"
+          git -C "$src" checkout --quiet --detach "$commit"
+          required=(
+            producers/labwc/StaticGpu/build-static-gpu.sh
+            producers/labwc/StaticGpu/anland-env-gpu.sh
+            producers/labwc/StaticGpu/wlroots-hybrid.patch
+            producers/labwc/Static/wlroots-static-compat.c
+            producers/labwc/Static/labwc-static.patch
+            producers/labwc/Static/tests/anland_labwc_smoke.c
+            producers/labwc/anland_backend/anland.c
+            producers/labwc/Debian13_v5/wlroots.patch
+            producers/labwc/Debian13_v5/labwc.patch
+            libdisplay_producer/display_producer.c
+            common/socket_utils.c
+          )
+          missing=()
+          for path in "${required[@]}"; do
+            [ -f "$src/$path" ] || missing+=("$path")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            printf '所选 Anland 提交缺少 StaticGpu 构建输入：\n' >&2
+            printf '  %s\n' "${missing[@]}" >&2
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "src=$src" >> "$GITHUB_OUTPUT"
+          echo "Anland source: $repo @ $ref -> $commit"
+
+      - name: 在 Ubuntu 24.04 容器中构建混合静态 GPU labwc
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="${{ steps.resolve.outputs.src }}"
+          out="$RUNNER_TEMP/static-gpu-out"
+          rm -rf "$out"
+          mkdir -p "$out"
+          chmod 0777 "$out"
+          set +e
+          docker run --rm --platform linux/arm64 \
+            -v "$src:/anland:ro" \
+            -v "$out:/out" \
+            -e ARTIFACTS_DIR=/out \
+            -e WORKDIR=/work \
+            -e JOBS=4 \
+            -e STATIC_VERSION="$STATIC_GPU_VERSION" \
+            ubuntu:24.04 \
+            bash -c 'set -euo pipefail; apt-get update -qq; apt-get install -y --no-install-recommends bash ca-certificates >/dev/null; bash /anland/producers/labwc/StaticGpu/build-static-gpu.sh'
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            echo "静态 GPU labwc 构建失败（exit=$rc）" >&2
+            exit "$rc"
+          fi
+          ls -lh "$out"
+
+      - name: 校验混合静态 ELF、动态依赖白名单与 tar 内容
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/static-gpu-out"
+          tar_file=$(find "$out" -maxdepth 1 -name "labwc-static-gpu-${STATIC_GPU_VERSION}-arm64.tar.gz" -print -quit)
+          [ -n "$tar_file" ] || { echo '未找到 GPU 静态 tar 包' >&2; exit 1; }
+          extract="$RUNNER_TEMP/static-gpu-extract"
+          rm -rf "$extract"
+          mkdir -p "$extract"
+          tar -xzf "$tar_file" -C "$extract"
+
+          check_elf() {
+            local bin="$1" label="$2" allow_vulkan="$3"
+            [ -x "$bin" ] || { echo "缺少可执行文件：$bin" >&2; exit 1; }
+            file "$bin"
+            local prog needed lib bad=() allow forbid
+            prog="$(readelf -l "$bin" 2>/dev/null || true)"
+            if ! printf '%s\n' "$prog" | grep -q INTERP; then
+              echo "$label 缺少动态解释器（预期 glibc 动态链接）" >&2
+              exit 1
+            fi
+            needed="$(readelf -d "$bin" 2>/dev/null | awk '/NEEDED/{gsub(/[\[\]]/, "", $NF); print $NF}')"
+            echo "== $label DT_NEEDED =="
+            printf '  %s\n' $needed
+            # 只允许 glibc 运行时 + 该二进制对应的 GPU 栈动态库。
+            if [ "$allow_vulkan" = 1 ]; then
+              allow='^(libc\.so\.6|libm\.so\.6|libdl\.so\.2|libpthread\.so\.0|librt\.so\.1|libresolv\.so\.2|libgcc_s\.so\.1|libEGL\.so\.1|libGLESv2\.so\.2|libgbm\.so\.1|libvulkan\.so\.1)$'
+            else
+              allow='^(libc\.so\.6|libm\.so\.6|libdl\.so\.2|libpthread\.so\.0|librt\.so\.1|libresolv\.so\.2|libgcc_s\.so\.1|libEGL\.so\.1|libGLESv2\.so\.2|libgbm\.so\.1)$'
+            fi
+            while IFS= read -r lib; do
+              [ -n "$lib" ] || continue
+              printf '%s\n' "$lib" | grep -Eq "$allow" || bad+=("$lib")
+            done <<< "$needed"
+            if [ "${#bad[@]}" -gt 0 ]; then
+              echo "$label 出现不允许的动态依赖：${bad[*]}" >&2
+              exit 1
+            fi
+            # 明确检查这些库没有混进动态依赖。
+            local forbid_list=(
+              libwayland-server libwayland-client libwayland-cursor libwayland-egl
+              libwlroots libglib-2.0 libgobject-2.0 libgio-2.0 libgmodule-2.0 libgthread-2.0
+              libcairo libpango libpixman libxkbcommon libharfbuzz libfontconfig libfreetype
+              libfribidi libxml2 libpng libdrm libffi libexpat libpcre2 libbrotli libbz2
+              liblzma libzstd libz libdisplay_producer libstdc++
+            )
+            if [ "$allow_vulkan" != 1 ]; then
+              forbid_list+=(libvulkan)
+            fi
+            for forbid in "${forbid_list[@]}"; do
+              if printf '%s\n' "$needed" | grep -q "^${forbid}"; then
+                echo "$label 非允许库仍是动态依赖：${forbid}" >&2
+                exit 1
+              fi
+            done
+            echo "$label 校验通过（仅 glibc + 允许的 GPU 库动态）"
+          }
+
+          check_elf "$extract/labwc-static/labwc" "labwc（默认/EGL-GLES）" 0
+          check_elf "$extract/labwc-static/labwc-vulkan" "labwc-vulkan（Vulkan 渲染器）" 1
+
+          tar_list="$(tar -tzf "$tar_file")"
+          for need in labwc-static/labwc labwc-static/labwc-vulkan \
+            labwc-static/anland-env labwc-static/xkb/rules/evdev.xml \
+            labwc-static/README.md; do
+            printf '%s\n' "$tar_list" | grep -qx "$need" || { echo "tar 包缺少 $need" >&2; exit 1; }
+          done
+          echo '混合静态 ELF 与 tar 内容校验通过'
+
+      - name: 在运行时容器中验证动态库解析、无 /dev/shm 与首帧
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="${{ steps.resolve.outputs.src }}"
+          extract="$RUNNER_TEMP/static-gpu-extract"
+          docker run --rm --privileged --platform linux/arm64 \
+            -v "$src:/anland:ro" \
+            -v "$extract:/static:ro" \
+            ubuntu:24.04 /bin/bash -c '
+              set -euo pipefail
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y --no-install-recommends \
+                build-essential linux-libc-dev libegl1 libgles2 libgbm1 \
+                libvulkan1 libdrm2 ca-certificates >/dev/null
+              for bin in labwc labwc-vulkan; do
+                echo "== ldd /static/labwc-static/$bin =="
+                ldd "/static/labwc-static/$bin"
+                if ldd "/static/labwc-static/$bin" | grep -q "not found"; then
+                  echo "$bin 存在无法解析的动态库" >&2
+                  exit 1
+                fi
+                echo "== $bin --version =="
+                "/static/labwc-static/$bin" --version
+              done
+              echo "== 编译 Anland 伪 consumer 冒烟测试 =="
+              cc -O2 -g -D_GNU_SOURCE \
+                -I/anland/libdisplay_consumer \
+                -I/anland/libdisplay_daemon \
+                -I/anland/common \
+                /anland/producers/labwc/Static/tests/anland_labwc_smoke.c \
+                /anland/libdisplay_consumer/display_consumer.c \
+                /anland/libdisplay_daemon/display_daemon.c \
+                /anland/common/socket_utils.c \
+                -lpthread -o /tmp/anland_labwc_smoke
+              # 运行时容器没有 /dev/dri，验证两个二进制在无 GPU 节点时：
+              #   * 显式 WLR_RENDERER=pixman 走 CPU；
+              #   * 默认 auto 模式 GPU 尝试失败后回退 pixman。
+              # GPU 渲染路径由设备上的 EGL/Vulkan 栈验证。
+              for spec in "labwc pixman" "labwc auto" "labwc-vulkan pixman" "labwc-vulkan auto"; do
+                set -- $spec
+                bin="$1"; renderer="$2"
+                base="/tmp/smoke-$bin-$renderer"
+                log="/tmp/smoke-$bin-$renderer.log"
+                mkdir -p "$base"
+                echo "== 冒烟测试：$bin，WLR_RENDERER=$renderer =="
+                if ! ANLAND_SMOKE_WLR_RENDERER="$renderer" \
+                    /tmp/anland_labwc_smoke "/static/labwc-static/$bin" "$base" \
+                    > "$log" 2>&1; then
+                  echo "$bin ($renderer) 冒烟测试失败，日志如下：" >&2
+                  cat "$log" >&2
+                  exit 1
+                fi
+                cat "$log"
+                grep -q "shm isolation: enforced" "$log" || {
+                  echo "$bin ($renderer) 冒烟测试没有真正隔离 /dev/shm" >&2
+                  exit 1
+                }
+                rm -rf "$base"
+              done
+            '
+          echo "运行时验证通过（两个二进制动态库可解析、无 /dev/shm、pixman 与 auto 回退首帧）"
+
+      - name: 生成发布清单与校验和
+        id: manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/static-gpu-out"
+          rel="$RUNNER_TEMP/static-gpu-release"
+          rm -rf "$rel"
+          mkdir -p "$rel"
+          tar_file=$(find "$out" -maxdepth 1 -name "labwc-static-gpu-${STATIC_GPU_VERSION}-arm64.tar.gz" -print -quit)
+          cp "$tar_file" "$rel/"
+          asset="$(basename "$tar_file")"
+          sha="$(sha256sum "$rel/$asset" | awk '{print $1}')"
+          commit="${{ steps.resolve.outputs.commit }}"
+          {
+            echo 'format=1'
+            echo "release_tag=$STATIC_GPU_TAG"
+            echo "revision=run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            echo "generated_at=$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+            echo "source_repository=${ANLAND_REPO_INPUT:-https://github.com/KDJCPM/anland.git}"
+            echo "source_ref=${ANLAND_REF_INPUT:-legacy}"
+            echo "source_commit=$commit"
+            echo "version=$STATIC_GPU_VERSION"
+            echo "arch=arm64"
+            echo "abi=glibc"
+            echo "libc=glibc-dynamic"
+            echo "binaries=labwc,labwc-vulkan"
+            echo "default_binary=labwc"
+            echo "static_libraries=labwc,wlroots,wayland,xkbcommon,pixman,glib,cairo,pango,harfbuzz,fontconfig,freetype,fribidi,libxml2,libpng,libdisplay_producer"
+            echo "dynamic_libraries_labwc=libc.so.6,libm.so.6,libEGL.so.1,libGLESv2.so.2,libgbm.so.1"
+            echo "dynamic_libraries_labwc_vulkan=libc.so.6,libm.so.6,libEGL.so.1,libGLESv2.so.2,libgbm.so.1,libvulkan.so.1"
+            echo "renderers_labwc=gles2,pixman"
+            echo "renderers_labwc_vulkan=gles2,vulkan,pixman"
+            echo "gpu_driver_icd=libvulkan_freedreno.so"
+            echo "asset=$asset"
+            echo "asset_sha256=$sha"
+          } > "$rel/labwc-static-gpu-manifest"
+          (cd "$rel" && sha256sum "$asset" labwc-static-gpu-manifest > SHA256SUMS)
+          cat "$rel/labwc-static-gpu-manifest"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+
+      - name: 上传构建归档
+        uses: actions/upload-artifact@v6
+        with:
+          name: labwc-static-gpu-arm64
+          path: ${{ runner.temp }}/static-gpu-release/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: 发布 labwc-static-gpu Release
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rel="$RUNNER_TEMP/static-gpu-release"
+          tag="$STATIC_GPU_TAG"
+          repo="$GITHUB_REPOSITORY"
+          asset="${{ steps.manifest.outputs.asset }}"
+          commit="${{ steps.resolve.outputs.commit }}"
+          cat > "$rel/.notes.md" <<EOF
+          # labwc 静态 GPU 可执行文件（ARM64 / Anland）
+
+          这是 labwc 的**混合静态 GPU**构建：labwc、wlroots、wayland、xkbcommon、
+          glib、cairo、pango、pixman、harfbuzz、fontconfig、freetype、libxml2、
+          libpng 等合成器与 UI 库全部静态链接；只有 glibc/动态加载器和目标 GPU
+          栈保持动态，以便像动态版 labwc 一样使用 kgsl/Turnip GPU 渲染。
+
+          压缩包内提供两个二进制：
+
+          * \`labwc\`（默认）：wlroots 只启用 \`gles2\` 渲染器 + \`gbm\` allocator，
+            动态依赖与动态版 labwc 包一致——\`libEGL.so.1\`、\`libGLESv2.so.2\`、
+            \`libgbm.so.1\`（加 glibc）；**不依赖 \`libvulkan.so.1\`**，在没有 Vulkan
+            loader 的环境也能启动。Vulkan 客户端仍可使用系统 loader/ICD。
+          * \`labwc-vulkan\`：额外启用 wlroots \`vulkan\` 渲染器，因此启动时还需要
+            \`libvulkan.so.1\`，可加载目标环境的 \`libvulkan_freedreno.so\` ICD；
+            用于 \`WLR_RENDERER=vulkan\`。
+
+          两个二进制默认都把 \`/dev/dri/renderD128\`（或 \`ANLAND_DRM_DEVICE\`）交给
+          wlroots 走 GPU 渲染；默认 \`auto\` 模式下 GPU 初始化失败会回退 pixman
+          （\`wlroots-hybrid.patch\`），\`WLR_RENDERER=pixman\` 强制 CPU，显式
+          \`gles2\`/\`vulkan\` 不回退。
+
+          - 版本：\`$STATIC_GPU_VERSION\`（labwc 0.8.3 + Anland）
+          - 来源：\`${ANLAND_REPO_INPUT:-https://github.com/KDJCPM/anland.git}\` @ \`$commit\`
+          - 资产：\`$asset\`（解压得到 \`labwc-static/\`：\`labwc\`、\`labwc-vulkan\`、
+            \`anland-env\`、\`xkb/\`、\`README.md\`）
+
+          ## 使用
+
+          \`\`\`bash
+          tar -xzf $asset
+          cd labwc-static
+          bash ../wayland ./anland-env ./labwc
+          # 可选：Vulkan 渲染器（需要 libvulkan.so.1）
+          bash ../wayland ./anland-env ./labwc-vulkan
+          \`\`\`
+
+          \`anland-env\` 设置 kgsl/Turnip Mesa 环境（\`EGL_PLATFORM=surfaceless\`、
+          \`MESA_LOADER_DRIVER_OVERRIDE=kgsl\`、\`TURNIP_KMD=kgsl\`、
+          \`GALLIUM_DRIVER=freedreno\`、\`FD_FORCE_KGSL=1\`、
+          \`ANLAND_DRM_DEVICE=/dev/dri/renderD128\`）、\`XDG_RUNTIME_DIR\`、内置
+          \`xkb/\` 和 \`ANLAND_SOCKET\`；调用方已设置的值会保留。若设置
+          \`WLR_RENDERER=vulkan\` 且第一个参数是 \`./labwc\`，会自动改用
+          \`./labwc-vulkan\`。目标需要 glibc >= 2.39（Ubuntu 24.04+、Debian 13、
+          Ubuntu 26.04 等）以及 Mesa for Android Container/Turnip 运行时。
+
+          与纯静态版一样，不需要 \`/dev/shm\`；shm 对象放在
+          \`\$TMPDIR\`/\`\$XDG_RUNTIME_DIR\`/\`/tmp\`/\`/data/local/tmp\`。
+
+          纯静态（musl + pixman、无 glibc/GPU 依赖）版本继续在
+          [\`labwc-static\`](https://github.com/KDJCPM/droidspaces-package/releases/tag/labwc-static)
+          Release 发布；本 Release 提供 GPU 混合版本。
+
+          CI 已校验两个二进制的 DT_NEEDED 白名单（\`labwc\` 不含 \`libvulkan\`）、
+          运行时动态库可解析、无 \`/dev/shm\` 的 keymap 与首帧（pixman 与 auto
+          回退路径）；真实 kgsl/Turnip GPU 渲染仍需在 Android 设备上验证。
+          \`labwc-static-gpu-manifest\` 记录来源提交与 SHA-256；\`SHA256SUMS\` 校验资产。
+          EOF
+          if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+            gh release upload "$tag" "$rel/$asset" "$rel/labwc-static-gpu-manifest" "$rel/SHA256SUMS" --repo "$repo" --clobber
+            gh release edit "$tag" --repo "$repo" --title "labwc 静态 GPU 可执行文件（ARM64）" --notes-file "$rel/.notes.md" --draft=false --latest=false
+          else
+            if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+              git tag "$tag" "$GITHUB_SHA"
+              git push origin "refs/tags/$tag"
+            fi
+            gh release create "$tag" "$rel/$asset" "$rel/labwc-static-gpu-manifest" "$rel/SHA256SUMS" \
+              --repo "$repo" --title "labwc 静态 GPU 可执行文件（ARM64）" --notes-file "$rel/.notes.md" --latest=false --target "$GITHUB_SHA"
+          fi
+          echo "已发布 $GITHUB_SERVER_URL/$repo/releases/tag/$tag"
+
+      - name: 清理临时目录
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/anland-src" "$RUNNER_TEMP/static-gpu-out" \
+            "$RUNNER_TEMP/static-gpu-extract" "$RUNNER_TEMP/static-gpu-release" 2>/dev/null || true
