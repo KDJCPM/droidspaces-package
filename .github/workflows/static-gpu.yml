@@ -158,9 +158,9 @@ jobs:
             printf '  %s\n' $needed
             # 只允许 glibc 运行时 + 该二进制对应的 GPU 栈动态库。
             if [ "$allow_vulkan" = 1 ]; then
-              allow='^(libc\.so\.6|libm\.so\.6|libdl\.so\.2|libpthread\.so\.0|librt\.so\.1|libresolv\.so\.2|libgcc_s\.so\.1|libEGL\.so\.1|libGLESv2\.so\.2|libgbm\.so\.1|libvulkan\.so\.1)$'
+              allow='^(ld-linux-aarch64\.so\.1|libc\.so\.6|libm\.so\.6|libdl\.so\.2|libpthread\.so\.0|librt\.so\.1|libresolv\.so\.2|libgcc_s\.so\.1|libEGL\.so\.1|libGLESv2\.so\.2|libgbm\.so\.1|libvulkan\.so\.1)$'
             else
-              allow='^(libc\.so\.6|libm\.so\.6|libdl\.so\.2|libpthread\.so\.0|librt\.so\.1|libresolv\.so\.2|libgcc_s\.so\.1|libEGL\.so\.1|libGLESv2\.so\.2|libgbm\.so\.1)$'
+              allow='^(ld-linux-aarch64\.so\.1|libc\.so\.6|libm\.so\.6|libdl\.so\.2|libpthread\.so\.0|librt\.so\.1|libresolv\.so\.2|libgcc_s\.so\.1|libEGL\.so\.1|libGLESv2\.so\.2|libgbm\.so\.1)$'
             fi
             while IFS= read -r lib; do
               [ -n "$lib" ] || continue
@@ -294,8 +294,8 @@ jobs:
             echo "binaries=labwc,labwc-vulkan"
             echo "default_binary=labwc"
             echo "static_libraries=labwc,wlroots,wayland,xkbcommon,pixman,glib,cairo,pango,harfbuzz,fontconfig,freetype,fribidi,libxml2,libpng,libdisplay_producer"
-            echo "dynamic_libraries_labwc=libc.so.6,libm.so.6,libEGL.so.1,libGLESv2.so.2,libgbm.so.1"
-            echo "dynamic_libraries_labwc_vulkan=libc.so.6,libm.so.6,libEGL.so.1,libGLESv2.so.2,libgbm.so.1,libvulkan.so.1"
+            echo "dynamic_libraries_labwc=ld-linux-aarch64.so.1,libc.so.6,libm.so.6,libEGL.so.1,libGLESv2.so.2,libgbm.so.1"
+            echo "dynamic_libraries_labwc_vulkan=ld-linux-aarch64.so.1,libc.so.6,libm.so.6,libEGL.so.1,libGLESv2.so.2,libgbm.so.1,libvulkan.so.1"
             echo "renderers_labwc=gles2,pixman"
             echo "renderers_labwc_vulkan=gles2,vulkan,pixman"
             echo "gpu_driver_icd=libvulkan_freedreno.so"
