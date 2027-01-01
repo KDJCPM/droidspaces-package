@@ -218,7 +218,7 @@ jobs:
 
           本版本修复了 Android 容器没有 \`/dev/shm\` 时，静态 wlroots 的 keymap
           \`shm_open\` 失败（\`Failed to allocate shm file for keymap\`）继而崩溃的问题：
-          静态构建把 shm 文件改放到 \`$TMPDIR\` / \`$XDG_RUNTIME_DIR\` / \`/tmp\` /
+          静态构建把 shm 文件改放到 \`\$TMPDIR\` / \`\$XDG_RUNTIME_DIR\` / \`/tmp\` /
           \`/data/local/tmp\`。因此不再需要在 Android 上挂载 \`/dev/shm\`。
 
           ## 使用
