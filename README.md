@@ -8,6 +8,7 @@
 | --- | --- | --- | --- | --- |
 | Anland 桌面组件（KDE / GNOME / Niri / Hyprland / Mango / Denial） | `anland-<组件>-packages` | Ubuntu 26.04、Debian 13、Fedora 43/44/45、Arch Linux ARM | 每日 08:00（UTC+8）/ 手动 | `Gold-bug-tui.tar.gz` 中的 `install-anland-*.sh` |
 | Anland labwc | `anland-labwc-packages` | Debian 13、Ubuntu 26.04、Termux 原生（aarch64/bionic） | 每日 08:00（UTC+8）/ 手动 | 容器：`Gold-bug-tui.tar.gz` 中的 `install-anland-labwc.sh`；Termux 原生：解压 `anland-labwc-termux-*.tar.gz` 后 `pkg reinstall ./anland-labwc-packages/termux/labwc-anland_*.deb` |
+| **Anland Lws 合成器** | `anland-lws-packages` | Debian 13、Termux 原生（aarch64/bionic） | 每日 08:00（UTC+8）/ 手动（`lws.yml`） | Debian：下载 `anland-lws-debian13-*.tar.gz`，`sudo apt install ./anland-lws-packages/debian13/lws_*.deb`，然后运行 `lws`；Termux：下载 `anland-lws-termux-*.tar.gz`，`pkg reinstall ./anland-lws-packages/termux/lws-anland_*.deb`，然后运行 `startlws-anland` |
 | Anland Next session | `anland-session-packages` | Ubuntu 26.04、Debian 13、Fedora 43/44/45、Arch Linux ARM | 每日 08:00（UTC+8）/ 手动 | `Gold-bug-tui.tar.gz` 中的 `install-anland-next.sh` |
 | **labwc 静态可执行文件**（仅 labwc） | `labwc-static` | 任意现代 Linux 内核 ARM64（musl 静态，含 Android 容器） | 每日 08:00（UTC+8）/ 手动（`static.yml`） | 下载 `labwc-static-<版本>-arm64.tar.gz`，解压后直接运行 `labwc` |
 | **labwc 可移植 Glibc 前缀包**（保留全部功能） | `labwc-portable` | Debian 13 glibc 前缀（ARM64，可 chroot 或迁移运行；含 kgsl/Turnip、Vulkan、Xwayland、PipeWire） | 每日 08:00（UTC+8）/ 手动（`portable.yml`） | 下载 `labwc-portable-<版本>-arm64.tar.gz`，解压后 `chroot labwc-portable /bin/startlabwc-anland` 或运行 `labwc-portable/bin/startlabwc-anland` |
@@ -25,6 +26,7 @@
 | 工作流 / 脚本 | 说明 | 默认源码来源 |
 | --- | --- | --- |
 | **构建 Anland 软件包**（`build-anland-packages.yml` + `build-anland-compositor.yml`） | 八条独立流水线并行构建与发布。每次先将 ref 解析为单个提交；`all` 中失败的平台沿用固定 Release 的旧包，指定单平台失败时不更新该 Release，没有新包时跳过发布。发行版桌面包包含配套 patched Xwayland，依赖由目标系统的 apt、dnf 或 pacman 管理；labwc 额外提供 `termux` 目标，在 `termux/termux-docker:aarch64` 容器中按 `producers/labwc/Termux/` 配方构建 Termux 原生（bionic）包，不重新构建 Xwayland。 | KDE、GNOME、Niri、Hyprland、Mango、Denial、labwc（含 `producers/labwc/Termux/`）：`https://github.com/KDJCPM/anland.git` 的 `legacy` 分支；Next session：`https://github.com/SuperTurtleDev/anland.git` 的 `main` 分支。 |
+| **构建 Anland Lws 合成器**（`lws.yml`） | 为 [KDJCPM/Lws](https://github.com/KDJCPM/Lws) 添加 `--backend=anland`：Lws 作为 Anland producer 连接 daemon/Android consumer，将 CPU canvas 复制到 consumer 选中的 dmabuf，并把 consumer 的键盘/指针/触摸/滚轮/剪贴板事件接入正常 Wayland seat/data-device；`lws.patch` 与 `anland_backend/` 位于 Anland 的 `producers/lws/`。在 Debian 13 与 Termux 原生容器中分别构建 `lws` / `lws-anland` `.deb`，Debian 构建运行伪 daemon/consumer 端到端冒烟测试，发布 `anland-lws-packages`。 | `https://github.com/KDJCPM/anland.git` 的 `legacy` 分支（`producers/lws/`）；Lws 源码固定为 `KDJCPM/Lws` 提交 `172f33e`。 |
 | **构建 labwc 静态可执行文件**（`static.yml`） | 仅为 labwc 添加：在 Alpine 3.22（musl）容器中完全静态编译 labwc + wlroots（pixman 软件渲染）+ Anland 后端，ELF 无 `DT_NEEDED`/无动态解释器，不依赖 EGL/GLES/Mesa、libinput、Xwayland 或 PipeWire；发布可执行文件 tar 包（非 `.deb`），原 Anland 软件包工作流继续发布 `.deb`。 | `https://github.com/KDJCPM/anland.git` 的 `legacy` 分支（`producers/labwc/Static/`）。 |
 | **构建 labwc 可移植 Glibc 前缀包**（`portable.yml`） | 仅为 labwc 添加：在工作流中创建 Debian 13（trixie）arm64 chroot，编译 labwc 0.8.3、wlroots 0.18.2、Anland 后端、patched Xwayland 与完整运行时依赖；拉取并编译 `mesa-for-android-container`（Freedreno/Turnip kgsl、Vulkan、EGL/GLES/GLX/GBM/VA）；根路径为 `$PREFIX`，ELF 使用 `$ORIGIN` RUNPATH，动态链接器使用 Debian 13 的 `ld-linux-aarch64.so.1`；发布可迁移/可 chroot 的 `labwc-portable-<版本>-arm64.tar.gz`。 | `https://github.com/KDJCPM/anland.git` 的 `legacy` 分支（`producers/labwc/Portable/`）；Mesa：`https://github.com/lfdevs/mesa-for-android-container.git`（默认 `mesa-27.0.0-devel-20261129-r1`）。 |
 | **构建 labwc 最小 Debian 13 Slim rootfs**（`slim.yml`） | 用 Docker 官方 `debian:13-slim` 搭建运行环境，**不编译**：labwc/Xwayland 使用 `anland-labwc-packages` 预编译 `.deb`，Mesa/驱动使用 `mesa-for-android-container` 的 Latest Release（`debian_trixie_arm64`）；安装音视频/XKB/字体等后卸载 bash/coreutils/apt/dpkg/systemd 等，并在容器内 `busybox --install -s /usr/bin`；导出 chroot rootfs 与外部启动脚本（绑定 `/dev/dri`、`/proc`、`/sys`、`/run/display.sock`、`XDG_RUNTIME_DIR` 到 `/xdg_dir`；`startlabwc-anland` 内 `XDG_RUNTIME_DIR=/xdg_dir`）。 | `https://github.com/KDJCPM/anland.git` 的 `legacy` 分支（`producers/labwc/Slim/`）；labwc/Xwayland：`anland-labwc-packages`；Mesa：`lfdevs/mesa-for-android-container` 的 Latest（或手动指定标签）。 |
@@ -57,6 +59,20 @@ sudo bash install-tui.sh --source github
   sudo bash tui/install-anland-niri.sh --1
   ```
 - **Anland labwc（Termux 原生）**：在 `anland-labwc-packages` Release 下载 `anland-labwc-termux-<版本>-aarch64.tar.gz`，解压后把 `anland-labwc-packages/termux/labwc-anland_*.deb` 复制到 Termux 中安装，然后运行 `startlabwc-anland`（需要 Anland: Termux 的 `anland` 守护程序及 `xwayland`/`mesa`/`pipewire`）。该归档不包含 patched Xwayland；TUI 桌面安装器仅支持 Debian 13 与 Ubuntu 26.04 容器。
+- **Anland Lws（Debian 13 / Termux 原生）**：`anland-lws-packages` Release 提供 `anland-lws-debian13-<版本>-arm64.tar.gz` 与 `anland-lws-termux-<版本>-aarch64.tar.gz`。Debian 13：
+  ```bash
+  tar -xzf anland-lws-debian13-0.13.0+anland1-arm64.tar.gz
+  sudo apt install ./anland-lws-packages/debian13/lws_*.deb
+  # 确保 Anland daemon/consumer 已启动（默认 /run/display.sock）
+  lws
+  ```
+  Termux Native（先安装 Anland: Termux 的 daemon/app、xwayland/mesa 等客户端依赖）：
+  ```bash
+  tar -xzf anland-lws-termux-0.13.0+anland1-aarch64.tar.gz
+  pkg reinstall ./anland-lws-packages/termux/lws-anland_*.deb
+  startlws-anland
+  ```
+  Lws 使用 CPU canvas 合成：consumer 缓冲区须为 CPU 可映射的 linear 32 位 ARGB/XRGB，GPU 客户端走既有 linear dmabuf 软件导入；支持键盘/指针/触摸/垂直滚轮/UTF-8 剪贴板，不含 Xwayland、输入法、多输出、音频/摄像头。详见 `producers/lws/README.md`。
 - **Anland labwc（最小 Debian 13 Slim rootfs）**：在 `labwc-slim` Release 下载 `labwc-slim-<版本>-arm64.tar.gz`，解压后确保 Anland display daemon 运行在 `/run/display.sock`、`/dev/dri` 可用，然后直接运行：
   ```bash
   tar -xzf labwc-slim-0.8.3+anland5-arm64.tar.gz

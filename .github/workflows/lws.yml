@@ -1,0 +1,381 @@
+name: lws
+run-name: Anland Lws 合成器软件包 ${{ github.run_number }}
+
+# 为 KDJCPM/Lws 构建带 Anland 后端的 Debian 13 与 Termux 原生软件包。
+# - Lws 源码由 anland 仓库的 producers/lws/sources.conf 固定为上游提交；
+#   producers/lws/lws.patch 把 Anland 后端接入 Lws，anland_backend/ 与
+#   libdisplay_producer/ 核心源码在构建时复制进 Lws 源码树。
+# - Debian 13 在 debian:trixie arm64 容器中构建 lws_*.deb；
+#   Termux 在 termux/termux-docker:aarch64 中构建 lws-anland_*.deb。
+# - Debian 构建会运行 Anland 伪 daemon/consumer 端到端冒烟测试。
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+    inputs:
+      anland_repo:
+        description: Anland 配方源码仓库（producers/lws、libdisplay_producer）
+        required: true
+        type: string
+        default: https://github.com/KDJCPM/anland.git
+      anland_ref:
+        description: Anland 分支、标签或提交
+        required: true
+        type: string
+        default: legacy
+      publish_release:
+        description: 发布到 anland-lws-packages Release（测试时可关闭）
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  RELEASE_TAG: anland-lws-packages
+  LWS_REPO_URL: https://github.com/KDJCPM/Lws
+  LWS_COMMIT: 172f33e09a633e5d9bc2838361edad2fa0ec301e
+  ANLAND_REPO_INPUT: ${{ inputs.anland_repo }}
+  ANLAND_REF_INPUT: ${{ inputs.anland_ref }}
+
+jobs:
+  build:
+    name: 构建 Anland Lws（Debian 13 / Termux Native）
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - name: 检出工作流
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+
+      - name: 释放磁盘空间
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/local/lib/node_modules /opt/az 2>/dev/null || true
+          sudo apt-get clean
+          df -h /
+
+      - name: 解析并获取 Anland 配方源码
+        id: recipe
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="${ANLAND_REPO_INPUT:-https://github.com/KDJCPM/anland.git}"
+          ref="${ANLAND_REF_INPUT:-legacy}"
+          src="$RUNNER_TEMP/anland-src"
+          rm -rf "$src"
+          git init --quiet "$src"
+          git -C "$src" remote add origin "$repo"
+          git -C "$src" fetch --quiet --depth=1 origin "$ref"
+          commit="$(git -C "$src" rev-parse FETCH_HEAD)"
+          git -C "$src" checkout --quiet --detach "$commit"
+          required=(
+            producers/lws/lws.patch
+            producers/lws/sources.conf
+            producers/lws/anland_backend/anland_backend.c
+            producers/lws/Debian13_v5/build.sh
+            producers/lws/Debian13_v5/lws
+            producers/lws/Debian13_v5/lws-anland.desktop
+            producers/lws/Termux/build.sh
+            producers/lws/Termux/lws-anland
+            producers/lws/Termux/startlws-anland
+            producers/lws/Termux/lws-anland.desktop
+            producers/lws/tests/anland_smoke.c
+            libdisplay_producer/display_producer.c
+            libdisplay_producer/display_producer.h
+            common/protocol.h
+            common/socket_utils.c
+            common/socket_utils.h
+          )
+          missing=()
+          for path in "${required[@]}"; do
+            [ -f "$src/$path" ] || missing+=("$path")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            printf '所选 Anland 提交缺少 Lws 构建输入：\n' >&2
+            printf '  %s\n' "${missing[@]}" >&2
+            exit 1
+          fi
+          {
+            echo "anland_commit=$commit"
+            echo "anland_repo=$repo"
+            echo "anland_ref=$ref"
+            echo "src=$src"
+          } >> "$GITHUB_OUTPUT"
+          echo "Anland: $repo @ $ref -> $commit"
+
+      - name: 在 Debian 13 容器中构建并测试 Lws 软件包
+        shell: bash
+        env:
+          ANLAND_COMMIT: ${{ steps.recipe.outputs.anland_commit }}
+        run: |
+          set -euo pipefail
+          src="${{ steps.recipe.outputs.src }}"
+          out="$RUNNER_TEMP/lws-debian13"
+          rm -rf "$out"
+          mkdir -p "$out/packages" "$out/work"
+          chmod 0777 "$out/packages" "$out/work"
+          set +e
+          docker run --rm --platform linux/arm64 \
+            -v "$src:/anland:ro" \
+            -v "$out:/build" \
+            -e ANLAND_COMMIT -e ANLAND_WITH_DEPS=1 -e ANLAND_SMOKE=1 \
+            -e JOBS=4 -e DEBIAN_FRONTEND=noninteractive \
+            debian:trixie \
+            bash -c 'set -euo pipefail; ARTIFACTS_DIR=/build/packages WORKDIR=/build/work bash /anland/producers/lws/Debian13_v5/build.sh'
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            echo "Debian 13 Lws 构建失败（exit=$rc）" >&2
+            exit "$rc"
+          fi
+          ls -lh "$out/packages"
+
+      - name: 在 Termux 中构建 Lws 软件包
+        shell: bash
+        env:
+          ANLAND_COMMIT: ${{ steps.recipe.outputs.anland_commit }}
+        run: |
+          set -euo pipefail
+          src="${{ steps.recipe.outputs.src }}"
+          out="$RUNNER_TEMP/lws-termux"
+          rm -rf "$out"
+          mkdir -p "$out/out"
+          chmod 0777 "$out/out"
+          set +e
+          docker run --rm --privileged --platform linux/arm64 \
+            -v "$src:/anland:ro" \
+            -v "$out/out:/out" \
+            -e ANLAND_COMMIT -e ANLAND_WITH_DEPS=1 -e JOBS=4 \
+            termux/termux-docker:aarch64 \
+            bash -c 'set -euo pipefail; ARTIFACTS_DIR=/out WORKDIR="$HOME/lws-build" bash /anland/producers/lws/Termux/build.sh'
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            echo "Termux Lws 构建失败（exit=$rc）" >&2
+            exit "$rc"
+          fi
+          ls -lh "$out/out"
+
+      - name: 校验软件包并打包发布资产
+        id: assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          release="$RUNNER_TEMP/lws-release"
+          rm -rf "$release"
+          mkdir -p "$release"
+
+          package_target() {
+            local target="$1" dir="$2" arch="$3" package_name="$4"
+            local info deb version stage asset
+            info="$dir/.anland-lws-build-info"
+            [ -f "$info" ] || { echo "缺少构建信息：$info" >&2; exit 1; }
+            deb="$(find "$dir" -maxdepth 1 -type f -name '*.deb' -print -quit)"
+            [ -n "$deb" ] || { echo "缺少 $target .deb" >&2; exit 1; }
+            version="$(sed -n 's/^version=//p' "$info")"
+            [ -n "$version" ] || { echo "缺少版本（$target）" >&2; exit 1; }
+            [ "$(dpkg-deb -f "$deb" Package)" = "$package_name" ] || {
+              echo "$target 包名不匹配" >&2; exit 1
+            }
+            [ "$(dpkg-deb -f "$deb" Version)" = "$version" ] || {
+              echo "$target 版本不匹配" >&2; exit 1
+            }
+            [ "$(dpkg-deb -f "$deb" Architecture)" = "$arch" ] || {
+              echo "$target 架构不匹配" >&2; exit 1
+            }
+            contents="$(dpkg-deb -c "$deb")"
+            if [ "$target" = debian13 ]; then
+              paths=(usr/bin/lws usr/bin/startlws-anland usr/lib/lws/bin/lws \
+                usr/lib/lws/lib/liblws.so usr/lib/lws/lib/libwayland-server.so \
+                usr/share/wayland-sessions/lws-anland.desktop)
+            else
+              paths=(data/data/com.termux/files/usr/bin/lws-anland \
+                data/data/com.termux/files/usr/bin/startlws-anland \
+                data/data/com.termux/files/usr/lib/lws-anland/bin/lws \
+                data/data/com.termux/files/usr/lib/lws-anland/lib/liblws.so \
+                data/data/com.termux/files/usr/share/wayland-sessions/lws-anland.desktop)
+            fi
+            for path in "${paths[@]}"; do
+              case "$contents" in
+                *"./$path"*) ;;
+                *) echo "$target 包缺少 $path" >&2; exit 1 ;;
+              esac
+            done
+            stage="$RUNNER_TEMP/lws-tar-stage-$target"
+            rm -rf "$stage"
+            mkdir -p "$stage/anland-lws-packages/$target"
+            cp "$deb" "$info" "$stage/anland-lws-packages/$target/"
+            asset="anland-lws-${target}-${version}-${arch}.tar.gz"
+            tar -C "$stage" -czf "$release/$asset" anland-lws-packages
+            echo "  $target: $asset ($(stat -c %s "$release/$asset") bytes)"
+            printf '%s\n' "$asset" > "$RUNNER_TEMP/lws-asset-$target"
+            printf '%s\n' "$version" > "$RUNNER_TEMP/lws-version-$target"
+            printf '%s\n' "${deb##*/}" > "$RUNNER_TEMP/lws-deb-$target"
+          }
+
+          package_target debian13 "$RUNNER_TEMP/lws-debian13/packages" arm64 lws
+          package_target termux "$RUNNER_TEMP/lws-termux/out" aarch64 lws-anland
+
+          debian_asset="$(cat "$RUNNER_TEMP/lws-asset-debian13")"
+          termux_asset="$(cat "$RUNNER_TEMP/lws-asset-termux")"
+          debian_version="$(cat "$RUNNER_TEMP/lws-version-debian13")"
+          termux_version="$(cat "$RUNNER_TEMP/lws-version-termux")"
+          debian_deb="$(cat "$RUNNER_TEMP/lws-deb-debian13")"
+          termux_deb="$(cat "$RUNNER_TEMP/lws-deb-termux")"
+          [ "$debian_version" = "$termux_version" ] || {
+            echo "Debian/Termux 版本不一致：$debian_version vs $termux_version" >&2
+            exit 1
+          }
+          lws_version="${debian_version%%+*}"
+          {
+            echo 'format=1'
+            echo "release_tag=$RELEASE_TAG"
+            echo "revision=run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            echo "generated_at=$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+            echo "source_repository=${{ steps.recipe.outputs.anland_repo }}"
+            echo "source_ref=${{ steps.recipe.outputs.anland_ref }}"
+            echo "source_commit=${{ steps.recipe.outputs.anland_commit }}"
+            echo "workflow_commit=$GITHUB_SHA"
+            echo "lws_repository=$LWS_REPO_URL"
+            echo "lws_commit=$LWS_COMMIT"
+            echo "lws_version=$lws_version"
+            echo "package_version=$debian_version"
+            echo "backend=anland"
+            echo "debian13_asset=$debian_asset"
+            echo "debian13_package=$debian_deb"
+            echo "debian13_architecture=arm64"
+            echo "termux_asset=$termux_asset"
+            echo "termux_package=$termux_deb"
+            echo "termux_architecture=aarch64"
+            echo "features=wayland,anland,linux-dmabuf-v4,clipboard,pointer,touch,keyboard,overview"
+            echo "composition=cpu-canvas-to-consumer-dmabuf"
+          } > "$release/anland-lws-manifest"
+          (cd "$release" && sha256sum "$debian_asset" "$termux_asset" anland-lws-manifest > SHA256SUMS)
+          cat "$release/anland-lws-manifest"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "debian_asset=$debian_asset" >> "$GITHUB_OUTPUT"
+          echo "termux_asset=$termux_asset" >> "$GITHUB_OUTPUT"
+          echo "version=$debian_version" >> "$GITHUB_OUTPUT"
+
+      - name: 上传构建归档
+        uses: actions/upload-artifact@v6
+        with:
+          name: anland-lws-packages
+          path: ${{ runner.temp }}/lws-release/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: 发布 anland-lws-packages Release
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rel="$RUNNER_TEMP/lws-release"
+          tag="$RELEASE_TAG"
+          repo="$GITHUB_REPOSITORY"
+          debian_asset="${{ steps.assets.outputs.debian_asset }}"
+          termux_asset="${{ steps.assets.outputs.termux_asset }}"
+          version="${{ steps.assets.outputs.version }}"
+          cat > "$rel/.notes.md" <<'NOTES_EOF'
+          # Anland Lws 合成器（Debian 13 / Termux Native）
+
+          [KDJCPM/Lws](https://github.com/KDJCPM/Lws) 的 Anland 后端构建。Lws 保持
+          纯 C 的 CPU 合成器架构，新增 `--backend=anland`：作为 Anland producer
+          连接 daemon 与 Android consumer，把 CPU canvas 复制到 consumer 选中的
+          dmabuf（XRGB8888/ARGB8888/XBGR8888/ABGR8888），通过 fence 通道完成呈现；
+          consumer 的键盘、指针、触摸、滚轮与剪贴板事件会转成正常的 Wayland seat /
+          data-device 事件。客户端 dmabuf 使用 Lws 既有的 linear 软件导入路径。
+
+          - 上游 Lws：`0.13.0`（提交 `172f33e`），由
+            `producers/lws/sources.conf` 固定；`producers/lws/lws.patch` 加入
+            Anland backend 选择与剪贴板桥接；Anland 后端源码在
+            `producers/lws/anland_backend/`。
+          - Anland 配方源码：`${{ steps.recipe.outputs.anland_repo }}` @
+            `${{ steps.recipe.outputs.anland_ref }}`（提交
+            `${{ steps.recipe.outputs.anland_commit }}`）。
+          - 包版本：`${{ steps.assets.outputs.version }}`。
+
+          ## 资产
+
+          - `${{ steps.assets.outputs.debian_asset }}`：Debian 13 arm64，内含
+            `anland-lws-packages/debian13/lws_<版本>_arm64.deb`。
+          - `${{ steps.assets.outputs.termux_asset }}`：Termux Native aarch64，内含
+            `anland-lws-packages/termux/lws-anland_<版本>_aarch64.deb`。
+          - `anland-lws-manifest`、`SHA256SUMS`。
+
+          ## Debian 13 使用
+
+          ```bash
+          tar -xzf ${{ steps.assets.outputs.debian_asset }}
+          sudo apt install ./anland-lws-packages/debian13/lws_*.deb
+          # 先启动 Anland display daemon 与 Android consumer（默认 /run/display.sock）
+          lws                     # 或 startlws-anland；默认 LWS_BACKEND=anland
+          ```
+
+          需要 `xkb-data`；Lws 私有库位于 `/usr/lib/lws/lib`。`lws --version`、
+          `lws --help`、`lws --check` 可用于检查。
+
+          ## Termux Native 使用
+
+          ```bash
+          tar -xzf ${{ steps.assets.outputs.termux_asset }}
+          pkg reinstall ./anland-lws-packages/termux/lws-anland_*.deb
+          startlws-anland         # 复用或启动 anland daemon，再运行 Lws
+          ```
+
+          Termux 包安装 `$PREFIX/bin/lws-anland`、`$PREFIX/bin/startlws-anland`、
+          `$PREFIX/lib/lws-anland/{bin,lib}`；默认 socket 为
+          `$TMPDIR/anland/display_daemon.sock`，`XDG_RUNTIME_DIR` 默认为
+          `$TMPDIR/run`。Wayland 客户端使用 `WAYLAND_DISPLAY=lws-0`。
+
+          ## 运行约定与限制
+
+          - Lws 启动时会等待 Anland consumer（默认 15 秒，可用
+            `LWS_ANLAND_WAIT_MS` 调整）；没有 daemon/consumer 时会给出明确错误。
+          - consumer 缓冲区必须是 CPU 可映射的 linear 32 位 ARGB/XRGB；会话中
+            consumer 分辨率变化时需要重启 Lws（当前不做动态模式切换）。
+          - Anland 后端是 CPU 合成：GPU 客户端会经 Lws 现有的 linear dmabuf
+            软件导入路径回退；没有 EGL/GBM GPU 合成。
+          - 没有 Xwayland、输入法/text-input、多输出、音频/摄像头后端；剪贴板
+            仅处理 `text/plain`/UTF-8 文本。
+          - `fc-cache` 等桌面辅助程序不由 Lws 提供；Wayland 客户端按各自依赖安装。
+          - 构建/验证包含 Debian 下的伪 daemon/consumer 端到端冒烟测试（初始帧、
+            指针光标、Ctrl+End 最近任务概览）；真实 Android GPU/显示/输入仍需在
+            设备上验证。
+          NOTES_EOF
+          if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+            gh release upload "$tag" "$rel/$debian_asset" "$rel/$termux_asset" \
+              "$rel/anland-lws-manifest" "$rel/SHA256SUMS" --repo "$repo" --clobber
+            gh release edit "$tag" --repo "$repo" \
+              --title "Anland Lws 合成器（Debian 13 / Termux Native）" \
+              --notes-file "$rel/.notes.md" --draft=false --latest=false
+          else
+            if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
+              git tag "$tag" "$GITHUB_SHA"
+              git push origin "refs/tags/$tag"
+            fi
+            gh release create "$tag" "$rel/$debian_asset" "$rel/$termux_asset" \
+              "$rel/anland-lws-manifest" "$rel/SHA256SUMS" --repo "$repo" \
+              --title "Anland Lws 合成器（Debian 13 / Termux Native）" \
+              --notes-file "$rel/.notes.md" --latest=false --target "$GITHUB_SHA"
+          fi
+          echo "已发布 $GITHUB_SERVER_URL/$repo/releases/tag/$tag"
+
+      - name: 清理临时目录
+        if: always()
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/anland-src" "$RUNNER_TEMP/lws-debian13" \
+            "$RUNNER_TEMP/lws-termux" "$RUNNER_TEMP/lws-release" \
+            "$RUNNER_TEMP/lws-tar-stage-debian13" \
+            "$RUNNER_TEMP/lws-tar-stage-termux" \
+            "$RUNNER_TEMP"/lws-asset-* "$RUNNER_TEMP"/lws-version-* \
+            "$RUNNER_TEMP"/lws-deb-* 2>/dev/null || true
