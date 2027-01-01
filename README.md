@@ -72,7 +72,7 @@ sudo bash install-tui.sh --source github
   pkg reinstall ./anland-lws-packages/termux/lws-anland_*.deb
   startlws-anland
   ```
-  Lws 使用 CPU canvas 合成：consumer 缓冲区须为 CPU 可映射的 linear 32 位 ARGB/XRGB，GPU 客户端走既有 linear dmabuf 软件导入；支持键盘/指针/触摸/垂直滚轮/UTF-8 剪贴板，不含 Xwayland、输入法、多输出、音频/摄像头。详见 `producers/lws/README.md`。
+  Lws 使用 CPU canvas 合成：consumer 缓冲区须为 CPU 可映射的 linear 8-bit SDR（Anland 线格式为 Android HAL `RGBA_8888(1)`/`RGBX_8888(2)`/`BGRA_8888(5)`/`BGRX_8888(7)`；HDR `R10G10B10A2(43)` 不支持，需在 Anland app 关闭 HDR），GPU 客户端走既有 linear dmabuf 软件导入；支持键盘/指针/触摸/垂直滚轮/UTF-8 剪贴板，不含 Xwayland、输入法、多输出、音频/摄像头。详见 `producers/lws/README.md`。
 - **Anland labwc（最小 Debian 13 Slim rootfs）**：在 `labwc-slim` Release 下载 `labwc-slim-<版本>-arm64.tar.gz`，解压后确保 Anland display daemon 运行在 `/run/display.sock`、`/dev/dri` 可用，然后直接运行：
   ```bash
   tar -xzf labwc-slim-0.8.3+anland5-arm64.tar.gz

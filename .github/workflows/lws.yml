@@ -291,7 +291,8 @@ jobs:
           [KDJCPM/Lws](https://github.com/KDJCPM/Lws) 的 Anland 后端构建。Lws 保持
           纯 C 的 CPU 合成器架构，新增 `--backend=anland`：作为 Anland producer
           连接 daemon 与 Android consumer，把 CPU canvas 复制到 consumer 选中的
-          dmabuf（XRGB8888/ARGB8888/XBGR8888/ABGR8888），通过 fence 通道完成呈现；
+          dmabuf（Anland HAL 格式 RGBA_8888/RGBX_8888/BGRA_8888/BGRX_8888），通过
+          fence 通道完成呈现；
           consumer 的键盘、指针、触摸、滚轮与剪贴板事件会转成正常的 Wayland seat /
           data-device 事件。客户端 dmabuf 使用 Lws 既有的 linear 软件导入路径。
 
@@ -341,7 +342,9 @@ jobs:
 
           - Lws 启动时会等待 Anland consumer（默认 15 秒，可用
             `LWS_ANLAND_WAIT_MS` 调整）；没有 daemon/consumer 时会给出明确错误。
-          - consumer 缓冲区必须是 CPU 可映射的 linear 32 位 ARGB/XRGB；会话中
+          - consumer 缓冲区必须是 CPU 可映射的 linear 8-bit SDR（HAL
+            `RGBA_8888(1)`/`RGBX_8888(2)`/`BGRA_8888(5)`/`BGRX_8888(7)`）；
+            `R10G10B10A2`（HDR，format 43）不支持，请在 Anland app 关闭 HDR。会话中
             consumer 分辨率变化时需要重启 Lws（当前不做动态模式切换）。
           - Anland 后端是 CPU 合成：GPU 客户端会经 Lws 现有的 linear dmabuf
             软件导入路径回退；没有 EGL/GBM GPU 合成。
