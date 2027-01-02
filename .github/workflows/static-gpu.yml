@@ -82,9 +82,9 @@ jobs:
             producers/labwc/StaticGpu/build-static-gpu.sh
             producers/labwc/StaticGpu/anland-env-gpu.sh
             producers/labwc/StaticGpu/wlroots-hybrid.patch
-            producers/labwc/Static/wlroots-static-compat.c
+            producers/labwc/StaticGpu/wlroots-static-compat.c
             producers/labwc/Static/labwc-static.patch
-            producers/labwc/Static/tests/anland_labwc_smoke.c
+            producers/labwc/StaticGpu/tests/anland_labwc_smoke.c
             producers/labwc/anland_backend/anland.c
             producers/labwc/Debian13_v5/wlroots.patch
             producers/labwc/Debian13_v5/labwc.patch
@@ -232,7 +232,7 @@ jobs:
                 -I/anland/libdisplay_consumer \
                 -I/anland/libdisplay_daemon \
                 -I/anland/common \
-                /anland/producers/labwc/Static/tests/anland_labwc_smoke.c \
+                /anland/producers/labwc/StaticGpu/tests/anland_labwc_smoke.c \
                 /anland/libdisplay_consumer/display_consumer.c \
                 /anland/libdisplay_daemon/display_daemon.c \
                 /anland/common/socket_utils.c \

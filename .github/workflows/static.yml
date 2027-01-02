@@ -117,40 +117,6 @@ jobs:
           done
           echo '静态可执行文件校验通过（无 DT_NEEDED、无 INTERP，可直接运行）'
 
-      - name: 运行静态 labwc Anland 伪 consumer 冒烟测试
-        shell: bash
-        run: |
-          set -euo pipefail
-          src="$RUNNER_TEMP/anland-src"
-          extract="$RUNNER_TEMP/static-extract"
-          docker run --rm --privileged --platform linux/arm64 \
-            -v "$src:/anland:ro" \
-            -v "$extract:/static:ro" \
-            alpine:3.22 /bin/sh -c '
-              set -euo pipefail
-              apk add --no-cache build-base linux-headers >/dev/null
-              cc -O2 -g -D_GNU_SOURCE \
-                -I/anland/libdisplay_consumer \
-                -I/anland/libdisplay_daemon \
-                -I/anland/common \
-                /anland/producers/labwc/Static/tests/anland_labwc_smoke.c \
-                /anland/libdisplay_consumer/display_consumer.c \
-                /anland/libdisplay_daemon/display_daemon.c \
-                /anland/common/socket_utils.c \
-                -lpthread -o /tmp/anland_labwc_smoke
-              if ! /tmp/anland_labwc_smoke /static/labwc-static/labwc /tmp/smoke > /tmp/smoke.log 2>&1; then
-                echo "静态 labwc 冒烟测试失败，日志如下：" >&2
-                cat /tmp/smoke.log >&2
-                exit 1
-              fi
-              cat /tmp/smoke.log
-              grep -q "shm isolation: enforced" /tmp/smoke.log || {
-                echo "冒烟测试没有真正隔离 /dev/shm，无法证明 Android 无 /dev/shm 场景被覆盖" >&2
-                exit 1
-              }
-            '
-          echo "静态 labwc 冒烟测试通过（首帧、keymap、无 /dev/shm 场景）"
-
       - name: 生成静态发布清单与校验和
         id: manifest
         shell: bash
@@ -216,11 +182,6 @@ jobs:
           - 来源：\`${ANLAND_REPO_INPUT:-https://github.com/KDJCPM/anland.git}\` @ \`$commit\`
           - 资产：\`$asset\`（解压得到 \`labwc-static/\`：\`labwc\`、\`anland-env\`、\`xkb/\`）
 
-          本版本修复了 Android 容器没有 \`/dev/shm\` 时，静态 wlroots 的 keymap
-          \`shm_open\` 失败（\`Failed to allocate shm file for keymap\`）继而崩溃的问题：
-          静态构建把 shm 文件改放到 \`\$TMPDIR\` / \`\$XDG_RUNTIME_DIR\` / \`/tmp\` /
-          \`/data/local/tmp\`。因此不再需要在 Android 上挂载 \`/dev/shm\`。
-
           ## 使用
 
           \`\`\`bash
@@ -232,9 +193,7 @@ jobs:
           默认值：\`ANLAND_SOCKET=/run/display.sock\`、\`XDG_RUNTIME_DIR=\$HOME/Wayland\`、
           \`XKB_CONFIG_ROOT\` 优先使用同目录 \`xkb/\`。仍可通过环境变量与 labwc 常规参数覆盖。
 
-          原 Anland 软件包工作流继续发布各发行版 \`.deb\`；本 Release 只发布纯静态（CPU）可执行文件 tar 包。
-          需要 GPU 渲染（kgsl/Turnip、EGL/GLES/Vulkan）时请使用 \`labwc-static-gpu\` Release
-          的混合静态版本；本版本不依赖 glibc/EGL/Mesa，可在无 GPU 栈或非 glibc 环境运行。
+          原 Anland 软件包工作流继续发布各发行版 \`.deb\`；本 Release 只发布静态可执行文件 tar 包。
           \`labwc-static-manifest\` 记录来源提交与 SHA-256；\`SHA256SUMS\` 校验资产。
           EOF
           if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
