@@ -12,7 +12,7 @@ run-name: labwc 静态 GPU 可执行文件 ${{ github.run_number }}
 # - 两个二进制都启用 gbm allocator；Anland 后端使用 kgsl DRM render node，
 #   默认走 GPU 渲染；auto 模式下 GPU 初始化失败会回退 pixman（wlroots-hybrid.patch），
 #   显式 WLR_RENDERER=gles2/vulkan 不回退，pixman 强制 CPU。
-# 纯静态（musl + pixman）版本继续由 static.yml 发布到 labwc-static Release。
+# 纯静态（musl + pixman，tag 回退版）版本继续由 static.yml 发布到 labwc-static Release。
 on:
   schedule:
     - cron: '0 0 * * *'
@@ -373,10 +373,12 @@ jobs:
           \`./labwc-vulkan\`。目标需要 glibc >= 2.39（Ubuntu 24.04+、Debian 13、
           Ubuntu 26.04 等）以及 Mesa for Android Container/Turnip 运行时。
 
-          与纯静态版一样，不需要 \`/dev/shm\`；shm 对象放在
+          与回退后的纯静态 CPU 版不同，本 GPU 版自带 file-backed shm 修复，不需要
+          \`/dev/shm\`；shm 对象放在
           \`\$TMPDIR\`/\`\$XDG_RUNTIME_DIR\`/\`/tmp\`/\`/data/local/tmp\`。
 
-          纯静态（musl + pixman、无 glibc/GPU 依赖）版本继续在
+          纯静态（musl + pixman、无 glibc/GPU 依赖、tag 回退版、不含 \`/dev/shm\`
+          修复）版本继续在
           [\`labwc-static\`](https://github.com/KDJCPM/droidspaces-package/releases/tag/labwc-static)
           Release 发布；本 Release 提供 GPU 混合版本。
 
